@@ -1,0 +1,196 @@
+<template>
+  <q-page padding>
+    <div class="text-h5 q-mb-md">Budget Office Submission (Step 7)</div>
+    <div class="text-subtitle1 text-grey-7 q-mb-lg">Final step: Submit complete transaction packets (RIS, PR, IAR, Issuance Slips) for budget obligation.</div>
+
+    <q-card flat bordered class="q-pa-xl">
+      <!-- <div class="q-mb-md">
+        <q-btn label="Create Budget" color="positive" icon="add" @click="openCreateBudgetDialog" />
+      </div> -->
+      <q-table
+        title="Completed Requests Awaiting Submission"
+        :rows="completedRequests"
+        :columns="columns"
+        row-key="id"
+        :loading="loading"
+      >
+        <template v-slot:body-cell-action="props">
+          <q-td :props="props">
+            <q-btn
+              label="Submit Packet"
+              color="primary"
+              size="sm"
+              icon="send"
+              @click="submitToBudget(props.row.id)"
+              :disable="props.row.status === 'Submitted_to_Budget'"
+              :loading="loadingId === props.row.id"
+            />
+          </q-td>
+        </template>
+      </q-table>
+    </q-card>
+
+    <q-card flat bordered class="q-pa-xl q-mt-lg">
+      <div class="text-h6 q-mb-md">Budget Allocations</div>
+      <q-table
+        title="Budget Allocations"
+        :rows="budgetAllocations"
+        :columns="budgetColumns"
+        row-key="id"
+        class="q-mt-xl"
+      />
+    </q-card>
+
+    <q-dialog v-model="createBudgetDialog">
+      <q-card style="max-width: 500px; width: 100%">
+        <q-card-section>
+          <div class="text-h6">Create New Budget Allocation</div>
+          <q-input v-model="newBudget.ris_number" label="RIS No." filled class="q-mb-md" @blur="onRisNumberInput" />
+          <q-input v-model="newBudget.amount" label="Amount" type="number" filled class="q-mb-md" />
+          <q-input v-model="newBudget.purpose" label="Purpose" filled class="q-mb-md" />
+        </q-card-section>
+        <q-card-actions align="right">
+          <q-btn flat label="Cancel" color="grey" v-close-popup />
+          <q-btn label="Create" color="positive" @click="createBudget" />
+        </q-card-actions>
+      </q-card>
+    </q-dialog>
+  </q-page>
+</template>
+
+<script setup>
+import { ref, onMounted } from 'vue';
+import { api } from 'boot/axios';
+import { useQuasar } from 'quasar';
+import { useUserStore } from 'stores/user-store';
+
+const $q = useQuasar();
+const loading = ref(true);
+const loadingId = ref(null);
+const completedRequests = ref([]);
+const budgetAllocations = ref([]);
+
+const userStore = useUserStore();
+
+const statusDescriptions = {
+  Submitted: 'Request submitted and awaiting validation.',
+  Validated: 'Request validated and ready for PR creation.',
+  PR_Created: 'Purchase Request created.',
+  VPAA_Signed_to_Procurement: 'VPAA signed and sent to Procurement.',
+  Reverted_to_Enduser: 'Request reverted to end user for correction.',
+  Proceed_to_Purchase: 'Proceeding to purchase.',
+  For_Inspection: 'Items ready for inspection.',
+  Items_Preparation: 'Items are being prepared.',
+  Issuance_of_Items: 'Items are being issued.',
+  Budget_allocated: 'Budget has been allocated.'
+};
+
+function getStatusDescription(row) {
+  return statusDescriptions[row.status] || row.status;
+}
+
+const columns = [
+  { name: 'ris_number', required: true, label: 'RIS No.', align: 'left', field: 'ris_number' },
+  { name: 'office_name', label: 'Office', field: 'office_name' },
+  { name: 'requestor_name', label: 'Requestor', field: 'requestor_name' },
+  { name: 'fund_cluster', label: 'Fund Cluster', field: 'fund_cluster' },
+  { name: 'purpose', label: 'Purpose', field: 'purpose' },
+  { name: 'total_amount', label: 'Total Amount', field: 'total_amount', format: val => `₱ ${Number(val).toLocaleString('en-PH', { minimumFractionDigits: 2 })}` },
+  { name: 'status', label: 'Current Status', field: getStatusDescription },
+  { name: 'action', label: 'Action', field: 'action' }
+];
+
+const budgetColumns = [
+  { name: 'ris_number', label: 'RIS No.', field: 'ris_number' },
+  { name: 'amount', label: 'Amount', field: 'amount', format: val => `₱ ${Number(val).toLocaleString('en-PH', { minimumFractionDigits: 2 })}` },
+  { name: 'purpose', label: 'Purpose', field: 'purpose' },
+  { name: 'created_at', label: 'Created At', field: 'created_at' }
+];
+
+const createBudgetDialog = ref(false);
+const newBudget = ref({ ris_number: '', amount: '', purpose: '' });
+
+onMounted(() => {
+  fetchCompletedRequests();
+  fetchBudgetAllocations();
+});
+
+async function fetchCompletedRequests() {
+  loading.value = true;
+  try {
+    const res = await api.get(`/requests/ris/list?status=Submitted,Validated,PR_Created,VPAA_Signed_to_Procurement,Reverted_to_Enduser,Proceed_to_Purchase,For_Inspection,Items_Preparation,Issuance_of_Items,Budget_allocated`);
+    completedRequests.value = res.data;
+  } catch (error) {
+    $q.notify({ type: 'negative', message: 'Failed to load completed requests.' + error });
+    completedRequests.value = [];
+  } finally {
+    loading.value = false;
+  }
+}
+
+async function fetchBudgetAllocations() {
+  try {
+    const res = await api.get('/budget/list');
+    budgetAllocations.value = res.data;
+  } catch (error) {
+    $q.notify({ type: 'negative', message: 'Failed to load budget allocations.' + error });
+    budgetAllocations.value = [];
+  }
+}
+
+async function submitToBudget(risId) {
+  loadingId.value = risId;
+  try {
+    // API Route: /ascotinventory/api/v1/reports/budget/submit/:risId
+    const res = await api.post(`/reports/budget/submit/${risId}`);
+
+    $q.notify({ color: 'green-4', message: res.data.message, icon: 'cloud_done' });
+
+    // Update local list status
+    const index = completedRequests.value.findIndex(r => r.id === risId);
+    if (index !== -1) {
+      completedRequests.value[index].status = 'Submitted_to_Budget';
+    }
+
+  } catch (error) {
+    const message = error.response?.data?.message || 'Submission failed. Ensure RIS status is "Completed".';
+    $q.notify({ color: 'red-5', message: message, icon: 'warning' });
+  } finally {
+    loadingId.value = null;
+  }
+}
+
+// function openCreateBudgetDialog() {
+//   createBudgetDialog.value = true;
+// }
+
+async function onRisNumberInput() {
+  // Auto-fill details when RIS No. is entered
+  const risNo = newBudget.value.ris_number;
+  if (!risNo) return;
+  try {
+    const userId = userStore.details?.id;
+    const res = await api.get(`/requests/ris/list?user_id=${userId}&ris_number=${risNo}`);
+    if (res.data && res.data.length > 0) {
+      const ris = res.data[0];
+      newBudget.value.amount = ris.total_amount;
+      newBudget.value.purpose = ris.purpose;
+    }
+  } catch (error) {
+    $q.notify({ type: 'warning', message: 'RIS No. not found or failed to fetch details.' + error });
+  }
+}
+
+async function createBudget() {
+  try {
+    const payload = { ...newBudget.value };
+    await api.post('/budget/create', payload);
+    $q.notify({ color: 'green-4', message: 'Budget allocation created!', icon: 'cloud_done' });
+    createBudgetDialog.value = false;
+    newBudget.value = { ris_number: '', amount: '', purpose: '' };
+    fetchBudgetAllocations();
+  } catch (error) {
+    $q.notify({ color: 'red-5', message: 'Failed to create budget allocation.' + error, icon: 'warning' });
+  }
+}
+</script>s

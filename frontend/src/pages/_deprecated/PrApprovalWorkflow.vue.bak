@@ -1,0 +1,270 @@
+<template>
+  <q-card flat class="q-ma-md">
+    <q-card-section class="bg-orange-1 text-weight-bold">
+      <div class="text-h6 text-orange-10">Pending Purchase Requests for VPAA Review</div>
+    </q-card-section>
+
+    <div>
+      <q-list bordered separator>
+        <q-item v-for="pr in pendingPRs" :key="pr.id">
+          <q-item-section avatar><q-icon name="pending" color="orange-8" /></q-item-section>
+
+          <q-item-section>
+            <q-item-label>PR #{{ pr.pr_number }}</q-item-label>
+            <q-item-label caption>
+              Requester: {{ pr.requestor_name }} | Est. Cost: {{ formatCurrency(pr.initial_total_cost) }}
+            </q-item-label>
+          </q-item-section>
+
+          <q-item-section side>
+            <q-btn label="Approve/Cost Check" color="orange-8" icon="visibility" @click="openApprovalDialog(pr)" />
+          </q-item-section>
+        </q-item>
+        <q-item v-if="pendingPRs.length === 0">
+          <q-item-section class="text-center text-grey-5 q-py-lg">
+            No Purchase Requests are currently pending VPAA approval.
+          </q-item-section>
+        </q-item>
+      </q-list>
+
+      <!-- Approval Dialog (Cost Check Logic) -->
+      <q-dialog v-model="approvalDialog" persistent>
+         <q-card class="" style="width: 90vw; max-width: 90vw;">
+           <q-card-section class="bg-primary text-white">
+             <div class="text-h6">VPAA Approval: Cost Check</div>
+           </q-card-section>
+           <q-card-section class="q-gutter-sm">
+             <div v-if="prDetails">
+               <div class="text-subtitle2">Requestor: {{ prDetails.requestor.full_name }} ({{ prDetails.requestor.role }})</div>
+               <div class="text-subtitle2">Department: {{ prDetails.office.name }}</div>
+               <div class="text-subtitle2">Purpose: {{ prDetails.purpose }}</div>
+               <div class="text-subtitle2">PR #: {{ prDetails.pr.pr_number }}</div>
+               <q-separator class="q-my-sm" />
+               <div class="text-h6 q-mb-xs">Procured Items</div>
+               <q-table
+                 :rows="prDetails.items"
+                 :columns="itemColumns"
+                 dense
+                 flat
+                 row-key="id"
+                 class="q-mb-md"
+               >
+                 <template v-slot:body-cell-canvassed_unit_cost="props">
+                   <div class="flex flex-center" style="justify-content: flex-end;">
+                     <q-input
+                       v-model.number="props.row.canvassed_unit_cost"
+                       type="number"
+                       dense
+                       outlined
+                       style="max-width: 120px; text-align: right;"
+                       :disable="loading"
+                     />
+                   </div>
+                 </template>
+               </q-table>
+
+               <div class="text-subtitle2">Est. Cost: {{ formatCurrency(estimatedTotalCost) }}</div>
+               <div class="text-subtitle2">Canvassed Cost: {{ formatCurrency(canvassedTotalCost) }}</div>
+             </div>
+             <div v-else class="text-grey-7">Loading details...</div>
+             <q-input
+               v-model.number="canvassCost"
+               type="number"
+               label="Supplier's Canvassed Total Cost"
+               outlined
+               stack-label
+             />
+             <q-banner v-if="canvassedTotalCost > estimatedTotalCost" dense rounded class="bg-red-1 text-red-10">
+               Warning: Cost exceeds initial estimate! This PR will be **DECLINED**.
+             </q-banner>
+           </q-card-section>
+           <q-card-actions align="right">
+             <q-btn flat label="Cancel" color="grey" v-close-popup />
+             <q-btn
+               label="Decline"
+               color="negative"
+               @click="declineApproval"
+               :loading="loading"
+             />
+             <q-btn
+               label="Approve PR"
+               color="positive"
+               @click="submitApproval"
+               :loading="loading"
+             />
+           </q-card-actions>
+         </q-card>
+      </q-dialog>
+    </div>
+  </q-card>
+</template>
+
+<script setup>
+import { ref, onMounted, computed } from 'vue';
+import { api } from 'boot/axios';
+import { useUserStore } from 'stores/user-store';
+import { useQuasar } from 'quasar';
+
+const $q = useQuasar();
+const userStore = useUserStore();
+const loading = ref(false);
+
+const pendingPRs = ref([]);
+const approvalDialog = ref(false);
+const selectedPR = ref(null);
+const canvassCost = ref(0);
+const prDetails = ref(null);
+
+const itemColumns = [
+  { name: 'description', label: 'Description', field: 'description', align: 'left' },
+  { name: 'unit', label: 'Unit', field: 'unit', align: 'center' },
+  { name: 'quantity_requested', label: 'Qty Requested', field: 'quantity_requested', align: 'center' },
+  { name: 'estimated_unit_cost', label: 'Est. Unit Cost', field: 'estimated_unit_cost', align: 'right', format: val => formatCurrency(val) },
+  { name: 'canvassed_unit_cost', label: "Supplier's Canvassed Cost", field: 'canvassed_unit_cost', align: 'right',
+    required: true,
+    editable: true,
+    format: val => formatCurrency(val)
+  }
+];
+
+const formatCurrency = (val) => {
+  return '₱ ' + Number(val).toLocaleString('en-PH', { minimumFractionDigits: 2 });
+};
+
+function calculateTotalCost(items) {
+  if (!items || !Array.isArray(items)) return 0;
+  return items.reduce((sum, item) => sum + (Number(item.estimated_unit_cost) * Number(item.quantity_requested)), 0);
+}
+
+const estimatedTotalCost = computed(() => {
+  if (!prDetails.value || !prDetails.value.items) return 0;
+  return prDetails.value.items.reduce((sum, item) => sum + (Number(item.estimated_unit_cost) * Number(item.quantity_requested)), 0);
+});
+
+const canvassedTotalCost = computed(() => {
+  if (!prDetails.value || !prDetails.value.items) return 0;
+  return prDetails.value.items.reduce((sum, item) => sum + (Number(item.canvassed_unit_cost || 0) * Number(item.quantity_requested)), 0);
+});
+
+async function openApprovalDialog(pr) {
+  selectedPR.value = pr;
+  // canvassCost.value = pr.initial_total_cost;
+  try {
+    const res = await api.get(`/requests/pr/details/${pr.id}`);
+    prDetails.value = res.data;
+    // Auto-calculate estimated total cost if missing
+    if (!prDetails.value.pr.initial_total_cost || isNaN(prDetails.value.pr.initial_total_cost)) {
+      prDetails.value.pr.initial_total_cost = calculateTotalCost(prDetails.value.items);
+    }
+  } catch (error) {
+    $q.notify({ type: 'negative', message: 'Failed to load PR details.' + error });
+    prDetails.value = null;
+  }
+  approvalDialog.value = true;
+}
+
+// const statusDescriptions = {
+//   Submitted: 'Request submitted and awaiting validation.',
+//   Validated: 'Request validated and ready for PR creation.',
+//   PR_Created: 'Purchase Request created.',
+//   VPAA_Signed_to_Procurment: 'VPAA signed and sent to Procurement.',
+//   Reverted_to_Enduser: 'Request reverted to end user for correction.',
+//   Proceed_to_Purchase: 'Proceeding to purchase.',
+//   For_Inspection: 'Items ready for inspection.',
+//   Items_Preparation: 'Items are being prepared.',
+//   Issuance_of_Items: 'Items are being issued.',
+//   Budget_allocated: 'Budget has been allocated.'
+// };
+
+// function getStatusDescription(row) {
+//   return statusDescriptions[row.status] || row.status;
+// }
+
+// const columns = [
+//   { name: 'pr_number', label: 'PR #', field: 'pr_number', align: 'left' },
+//   { name: 'requestor', label: 'Requestor', field: 'requestor', align: 'left' },
+//   { name: 'office', label: 'Office', field: 'office', align: 'left' },
+//   { name: 'purpose', label: 'Purpose', field: 'purpose', align: 'left' },
+//   { name: 'status', label: 'Status', field: getStatusDescription, align: 'center' },
+//   { name: 'action', label: 'Action', field: 'action', align: 'center' }
+// ];
+
+// Update status filter in fetchPendingPRs
+async function fetchPendingPRs() {
+  try {
+    const res = await api.get('/requests/ris/list?status=PR_Created');
+    pendingPRs.value = res.data.map(pr => {
+      if (!pr.initial_total_cost || isNaN(pr.initial_total_cost)) {
+        pr.initial_total_cost = calculateTotalCost(pr.items || []);
+      }
+      return pr;
+    });
+  } catch (error) {
+    $q.notify({ type: 'negative', message: 'Failed to load pending PRs.'+ error });
+    pendingPRs.value = [];
+  }
+}
+
+
+async function submitApproval() {
+    loading.value = true;
+    try {
+      const payload = {
+        pr_id: selectedPR.value.id,
+        approver_id: userStore.details.id,
+        initial_total_cost: selectedPR.value.initial_total_cost,
+        canvass_total_cost: canvassCost.value,
+        status: 'VPAA_Signed_to_Procurement'
+      };
+      // API Route: /ascotinventory/api/v1/requests/pr/approve
+      const response = await api.post('/requests/pr/approve', payload);
+
+      $q.notify({ type: 'positive', message: response.data.message });
+      approvalDialog.value = false;
+      await fetchPendingPRs();
+
+    } catch (error) {
+      const message = error.response?.data?.message || 'PR Approval Failed.';
+      $q.notify({ type: 'negative', message: message, timeout: 5000 });
+    } finally {
+      loading.value = false;
+    }
+}
+
+async function declineApproval() {
+    loading.value = true;
+    try {
+      const payload = {
+        pr_id: selectedPR.value.id,
+        approver_id: userStore.details.id,
+        initial_total_cost: selectedPR.value.initial_total_cost,
+        canvass_total_cost: canvassCost.value,
+        status: 'Reverted_to_Enduser'
+      };
+      // API Route: /ascotinventory/api/v1/requests/pr/approve
+      await api.post('/requests/pr/approve', payload);
+
+      $q.notify({ type: 'warning', message: 'PR declined and reverted to end user.' });
+      approvalDialog.value = false;
+      await fetchPendingPRs();
+
+    } catch (error) {
+      const message = error.response?.data?.message || 'PR Decline Failed.';
+      $q.notify({ type: 'negative', message: message, timeout: 5000 });
+    } finally {
+      loading.value = false;
+    }
+}
+
+const allowedRoles = ['VPAA', 'AdminAide', 'SuperAdmin'];
+const isAuthorized = ref(false);
+onMounted(() => {
+  if (userStore.details && allowedRoles.includes(userStore.details.role)) {
+    isAuthorized.value = true;
+    fetchPendingPRs();
+  } else {
+    isAuthorized.value = false;
+  }
+});
+
+</script>

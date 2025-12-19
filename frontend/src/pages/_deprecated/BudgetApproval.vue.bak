@@ -1,0 +1,98 @@
+<template>
+  <q-page padding>
+    <div class="text-h5 q-mb-md">Budget Approval</div>
+    <div class="text-subtitle1 text-grey-7 q-mb-lg">Review and approve pending budget requests below.</div>
+    <q-card flat bordered class="q-pa-sm">
+      <q-table
+        title="Pending Budget Requests"
+        :rows="pendingRequests"
+        :columns="columns"
+        row-key="id"
+        :loading="loading"
+      >
+        <template v-slot:body-cell-action="props">
+          <q-td :props="props">
+            <q-btn label="Approve" color="positive" size="sm" icon="check" @click="approveRequest(props.row.id)" />
+            <q-btn label="Decline" color="negative" size="sm" icon="close" @click="declineRequest(props.row.id)" class="q-ml-sm" />
+          </q-td>
+        </template>
+      </q-table>
+    </q-card>
+  </q-page>
+</template>
+
+<script setup>
+import { ref, onMounted } from 'vue';
+import { api } from 'boot/axios';
+import { useQuasar } from 'quasar';
+import { useUserStore } from 'src/stores/userStore';
+
+const $q = useQuasar();
+const loading = ref(true);
+const pendingRequests = ref([]);
+const columns = [
+  { name: 'ris_number', label: 'RIS No.', field: 'ris_number' },
+  { name: 'office_name', label: 'Office', field: 'office_name' },
+  { name: 'requestor_name', label: 'Requestor', field: 'requestor_name' },
+  { name: 'fund_cluster', label: 'Fund Cluster', field: 'fund_cluster' },
+  { name: 'purpose', label: 'Purpose', field: 'purpose' },
+  { name: 'total_amount', label: 'Total Amount', field: 'total_amount', format: val => `₱ ${Number(val).toLocaleString('en-PH', { minimumFractionDigits: 2 })}` },
+  { name: 'status', label: 'Current Status', field: getStatusDescription },
+  { name: 'action', label: 'Action', field: 'action' }
+];
+
+const statusDescriptions = {
+  Submitted: 'Request submitted and awaiting validation.',
+  Validated: 'Request validated and ready for PR creation.',
+  PR_Created: 'Purchase Request created.',
+  VPAA_Signed_to_Procurement: 'VPAA signed and sent to Procurement.',
+  Reverted_to_Enduser: 'Request reverted to end user for correction.',
+  Proceed_to_Purchase: 'Proceeding to purchase.',
+  For_Inspection: 'Items ready for inspection.',
+  Items_Preparation: 'Items are being prepared.',
+  Issuance_of_Items: 'Items are being issued.',
+  Budget_allocated: 'Budget has been allocated.'
+};
+
+function getStatusDescription(row) {
+  return statusDescriptions[row.status] || row.status;
+}
+
+onMounted(fetchPendingRequests);
+
+async function fetchPendingRequests() {
+  loading.value = true;
+  try {
+    // Only show requests with status Submitted_to_Budget
+    const res = await api.get('/requests/ris/list?status=Submitted,Validated,PR_Created,VPAA_Signed_to_Procurement,Reverted_to_Enduser,Proceed_to_Purchase,For_Inspection,Items_Preparation,Issuance_of_Items,Budget_allocated');
+    pendingRequests.value = res.data;
+  } catch (error) {
+    $q.notify({ type: 'negative', message: 'Failed to load pending requests.' + error });
+    pendingRequests.value = [];
+  } finally {
+    loading.value = false;
+  }
+}
+
+async function approveRequest(id) {
+  try {
+    const userStore = useUserStore();
+    const payload = { approver_id: userStore.details?.id };
+    await api.post(`/budget/approve/${id}`, payload);
+    $q.notify({ type: 'positive', message: 'Budget request approved.' });
+    fetchPendingRequests();
+  } catch (error) {
+    $q.notify({ type: 'negative', message: 'Failed to approve request.' + error });
+  }
+}
+
+async function declineRequest(id) {
+  try {
+    await api.post(`/budget/decline/${id}`);
+    $q.notify({ type: 'warning', message: 'Budget request declined.' });
+    fetchPendingRequests();
+  } catch (error) {
+    $q.notify({ type: 'negative', message: 'Failed to decline request.' + error });
+  }
+}
+</script>

@@ -1,0 +1,406 @@
+<template>
+  <q-card bordered flat class="q-ma-lg">
+    <q-card-section class="bg-blue-grey-1 text-weight-bold">
+      <div class="row items-center q-col-gutter-md">
+        <div class="text-h6 col">Submitted Inspection and Acceptance Reports (IAR)</div>
+        <div class="col-auto">
+          <q-chip color="primary" text-color="white">Total: {{ filteredIarList.length }}</q-chip>
+          <q-chip color="green" text-color="white">Accepted: {{ filteredIarList.filter(i => i.inspection_status === 'Accepted').length }}</q-chip>
+          <q-chip color="orange" text-color="white">Partial: {{ filteredIarList.filter(i => i.inspection_status === 'Partial_Delivery').length }}</q-chip>
+          <q-chip color="grey" text-color="white">Completed: {{ filteredIarList.filter(i => i.inspection_status === 'Completed').length }}</q-chip>
+          <q-chip color="red" text-color="white">Rejected: {{ filteredIarList.filter(i => i.inspection_status === 'Rejected').length }}</q-chip>
+          <q-chip color="red-2" text-color="black">Defective Items: {{ filteredIarList.reduce((sum, iar) => sum + (iar.items?.filter?.(item => item.quantity_defective > 0).length || 0), 0) }}</q-chip>
+        </div>
+      </div>
+    </q-card-section>
+    <q-card-section>
+      <div class="row q-col-gutter-md items-center">
+        <q-input v-model="search" label="Search IARs or Items" debounce="300" clearable class="col-4" />
+        <q-select v-model="filterSupplier" :options="supplierOptions" label="Supplier" clearable class="col-2" />
+        <q-select v-model="filterStatus" :options="statusOptions" label="Status" clearable class="col-2" />
+        <q-input v-model="filterDate" label="Date Received" type="date" clearable class="col-2" />
+      </div>
+    </q-card-section>
+    <q-card-section>
+      <q-table :rows="filteredIarList" :columns="columns" row-key="id" flat bordered>
+        <template v-slot:body-cell-items="props">
+          <q-btn label="View Items" color="primary" @click="viewItems(props.row)" />
+        </template>
+      </q-table>
+    </q-card-section>
+    <q-dialog v-model="itemsDialog">
+      <q-card style="width: 90vw; max-width: 90vw;">
+        <q-card-section class="bg-green-7 text-white">
+          <div class="text-h6">IAR Items for IAR #{{ selectedIar?.iar_number }}</div>
+          <div class="q-mt-sm">
+            <div><b>Supplier:</b> {{ selectedIar?.supplier_name }}</div>
+            <div><b>Date Received:</b> {{ selectedIar?.date_received }}</div>
+            <div><b>Inspection Status:</b> {{ selectedIar?.inspection_status }}</div>
+            <div><b>Accepted By:</b> {{ selectedIar?.accepted_by }}</div>
+            <div><b>Sub Inspector:</b> {{ selectedIar?.sub_inspector }}</div>
+          </div>
+        </q-card-section>
+        <q-card-section>
+          <q-tabs v-model="itemsTab" dense align="left" class="q-mb-md">
+            <q-tab name="all" label="All Items" />
+            <q-tab name="accepted" label="Accepted Items" />
+            <q-tab name="defective" label="Defective (SCAR) Items" />
+          </q-tabs>
+          <div v-show="itemsTab === 'all'">
+            <div class="q-mb-sm"><q-chip color="primary">Count: {{ iarItems.length }}</q-chip></div>
+            <q-markup-table flat bordered wrap-cells>
+              <thead>
+                <tr class="bg-blue-grey-2">
+                  <th>Description</th>
+                  <th>Unit</th>
+                  <th>Unit Cost</th>
+                  <th>Qty Ordered</th>
+                  <th>Qty Delivered</th>
+                  <th>Qty Accepted</th>
+                  <th>Status</th>
+                  <th>Remarks</th>
+                  <th>Form Type</th>
+                  <th>Defective</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="item in iarItems" :key="item.id">
+                  <td>{{ item.description }}</td>
+                  <td>{{ item.unit }}</td>
+                  <td>{{ item.unit_cost }}</td>
+                  <td>{{ item.quantity_ordered }}</td>
+                  <td>{{ item.quantity_delivered }}</td>
+                  <td>{{ item.quantity_accepted }}</td>
+                  <td>{{ item.acceptance_status }}</td>
+                  <td>{{ item.remarks }}</td>
+                  <td>
+                    <q-chip v-if="item.unit_cost < 5000" color="blue" text-color="white">ICS-SPLV</q-chip>
+                    <q-chip v-else-if="item.unit_cost < 50000" color="teal" text-color="white">ICS-SPHV</q-chip>
+                    <q-chip v-else color="orange" text-color="white">PAR</q-chip>
+                  </td>
+                  <td>
+                    <q-chip v-if="item.quantity_defective > 0" color="red" text-color="white">Defective</q-chip>
+                    <div v-if="item.quantity_defective > 0 && item.scar_reason" class="q-mt-xs">
+                      <q-chip color="red-2" text-color="black">SCAR Reason: {{ item.scar_reason }}</q-chip>
+                      <q-btn icon="edit" size="sm" flat color="primary" @click="openEditScar(item)" />
+                    </div>
+                  </td>
+                </tr>
+              </tbody>
+            </q-markup-table>
+          </div>
+          <div v-show="itemsTab === 'accepted'">
+            <div class="q-mb-sm"><q-chip color="green">Count: {{ acceptedItems.length }}</q-chip></div>
+            <q-markup-table flat bordered wrap-cells>
+              <thead>
+                <tr class="bg-blue-grey-2">
+                  <th>Description</th>
+                  <th>Unit</th>
+                  <th>Unit Cost</th>
+                  <th>Qty Ordered</th>
+                  <th>Qty Delivered</th>
+                  <th>Qty Accepted</th>
+                  <th>Status</th>
+                  <th>Remarks</th>
+                  <th>Form Type</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="item in acceptedItems" :key="item.id">
+                  <td>{{ item.description }}</td>
+                  <td>{{ item.unit }}</td>
+                  <td>{{ item.unit_cost }}</td>
+                  <td>{{ item.quantity_ordered }}</td>
+                  <td>{{ item.quantity_delivered }}</td>
+                  <td>{{ item.quantity_accepted }}</td>
+                  <td>{{ item.acceptance_status }}</td>
+                  <td>{{ item.remarks }}</td>
+                  <td>
+                    <q-chip v-if="item.unit_cost < 5000" color="blue" text-color="white">ICS-SPLV</q-chip>
+                    <q-chip v-else-if="item.unit_cost < 50000" color="teal" text-color="white">ICS-SPHV</q-chip>
+                    <q-chip v-else color="orange" text-color="white">PAR</q-chip>
+                  </td>
+                </tr>
+              </tbody>
+            </q-markup-table>
+          </div>
+          <div v-show="itemsTab === 'defective'">
+            <div class="q-mb-sm"><q-chip color="red">Count: {{ defectiveItems.length }}</q-chip></div>
+            <q-markup-table flat bordered wrap-cells>
+              <thead>
+                <tr class="bg-blue-grey-2">
+                  <th>Description</th>
+                  <th>Unit</th>
+                  <th>Unit Cost</th>
+                  <th>Qty Ordered</th>
+                  <th>Qty Delivered</th>
+                  <th>Qty Defective</th>
+                  <th>Remarks</th>
+                  <th>SCAR Reason</th>
+                  <th>Edit</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="item in defectiveItems" :key="item.scar_id || item.id">
+                  <td>{{ item.description }}</td>
+                  <td>{{ item.unit }}</td>
+                  <td>{{ item.unit_cost }}</td>
+                  <td>{{ item.quantity_ordered }}</td>
+                  <td>{{ item.quantity_delivered }}</td>
+                  <td>{{ item.quantity_defective }}</td>
+                  <td>{{ item.defective_remarks || item.remarks }}</td>
+                  <td>
+                    <q-chip v-if="item.scar_reason" color="red-2" text-color="black">{{ item.scar_reason }}</q-chip>
+                  </td>
+                  <td>
+                    <q-btn icon="edit" size="sm" flat color="primary" @click="openEditScar(item)" />
+                    <q-btn label="Issue SCAR" color="red" size="sm" @click="previewScarForm(item)" class="q-ml-xs" />
+                  </td>
+                </tr>
+              </tbody>
+            </q-markup-table>
+          </div>
+        </q-card-section>
+        <q-card-actions align="right">
+          <q-btn label="Proceed to Next Step" color="primary" @click="proceedNextStep" :disable="defectiveItems.length > 0 && defectiveItems.some(i => i.scar_status !== 'Issued')" />
+          <q-btn label="Close" color="grey" flat v-close-popup />
+        </q-card-actions>
+      </q-card>
+    </q-dialog>
+    <q-dialog v-model="scarDialog">
+      <q-card style="width: 500px; max-width: 90vw;">
+        <q-card-section class="bg-red-7 text-white">
+          <div class="text-h6">Issue SCAR for Item</div>
+        </q-card-section>
+        <q-card-section>
+          <div v-if="scarItem">
+            <div><b>Description:</b> {{ scarItem.description }}</div>
+            <div><b>Defective Qty:</b> {{ scarItem.quantity_defective }}</div>
+            <div><b>Remarks:</b> {{ scarItem.defective_remarks || scarItem.remarks }}</div>
+          </div>
+          <q-input v-model="scarReason" label="SCAR Reason" type="textarea" autogrow />
+        </q-card-section>
+        <q-card-actions align="right">
+          <q-btn label="Submit SCAR" color="red" @click="submitScar" />
+          <q-btn label="Cancel" color="grey" flat v-close-popup />
+        </q-card-actions>
+      </q-card>
+    </q-dialog>
+    <q-dialog v-model="editScarDialog">
+      <q-card style="width: 500px; max-width: 90vw;">
+        <q-card-section class="bg-red-7 text-white">
+          <div class="text-h6">Edit SCAR Reason</div>
+        </q-card-section>
+        <q-card-section>
+          <div v-if="editScarItem">
+            <div><b>Description:</b> {{ editScarItem.description }}</div>
+            <div><b>Defective Qty:</b> {{ editScarItem.quantity_defective }}</div>
+            <div><b>Current Reason:</b> {{ editScarItem.scar_reason }}</div>
+          </div>
+          <q-input v-model="editScarReason" label="New SCAR Reason" type="textarea" autogrow />
+        </q-card-section>
+        <q-card-actions align="right">
+          <q-btn label="Update" color="red" @click="updateScarReason" />
+          <q-btn label="Cancel" color="grey" flat v-close-popup />
+        </q-card-actions>
+      </q-card>
+    </q-dialog>
+    <q-dialog v-model="scarPreviewDialog">
+      <q-card style="width: 90vw; max-width: 98vw;">
+        <q-card-section class="bg-red-7 text-white">
+          <div class="text-h6">SCAR Form Preview</div>
+        </q-card-section>
+        <q-card-section>
+          <iframe v-if="scarPdfUrl" :src="scarPdfUrl" width="100%" height="500px" style="border:none;"></iframe>
+          <div v-else class="text-grey">Loading SCAR PDF...</div>
+        </q-card-section>
+        <q-card-actions align="right">
+          <q-btn label="Close" color="grey" flat v-close-popup />
+        </q-card-actions>
+      </q-card>
+    </q-dialog>
+    <!-- <q-card-section>
+      <div class="row q-col-gutter-md q-ma-sm">
+        <q-btn label="Export ICS" color="blue" @click="exportForm('ICS')" />
+        <q-btn label="Export PAR" color="orange" @click="exportForm('PAR')" />
+        <q-btn label="Export RSEPI" color="teal" @click="exportForm('RSEPI')" />
+        <q-btn label="Export SCAR" color="red" @click="exportForm('SCAR')" v-if="iarItems.some(i => i.quantity_defective > 0)" />
+        <q-btn label="Print All" color="grey" @click="printAllForms" />
+      </div>
+    </q-card-section> -->
+  </q-card>
+</template>
+
+<script setup>
+import { ref, onMounted, computed } from 'vue';
+import { api } from 'boot/axios';
+import { useQuasar } from 'quasar';
+
+const $q = useQuasar();
+const iarList = ref([]);
+const iarItems = ref([]);
+const itemsDialog = ref(false);
+const selectedIar = ref(null);
+const scarDialog = ref(false);
+const scarItem = ref(null);
+const scarReason = ref('');
+const editScarDialog = ref(false);
+const editScarItem = ref(null);
+const editScarReason = ref('');
+const search = ref('');
+const filterSupplier = ref(null);
+const filterStatus = ref(null);
+const filterDate = ref(null);
+const itemsTab = ref('all');
+const scarPreviewDialog = ref(false);
+const scarPdfUrl = ref('');
+
+const columns = [
+  { name: 'id', label: 'IAR ID', field: 'id', align: 'left' },
+  { name: 'iar_number', label: 'IAR Number', field: 'iar_number', align: 'left' },
+  { name: 'supplier_name', label: 'Supplier', field: 'supplier_name', align: 'left' },
+  { name: 'date_received', label: 'Date Received', field: 'date_received', align: 'left' },
+  { name: 'inspection_status', label: 'Status', field: 'inspection_status', align: 'left' },
+  { name: 'items', label: 'Items', field: 'items', align: 'center' }
+];
+
+const supplierOptions = computed(() => {
+  const unique = [...new Set(iarList.value.map(i => i.supplier_name).filter(Boolean))];
+  return unique.map(s => ({ label: s, value: s }));
+});
+const statusOptions = [
+  { label: 'Accepted', value: 'Accepted' },
+  { label: 'Pending', value: 'Pending' },
+  { label: 'Rejected', value: 'Rejected' },
+  { label: 'Partial_Delivery', value: 'Partial_Delivery' },
+  { label: 'Completed', value: 'Completed' }
+];
+
+const filteredIarList = computed(() => {
+  return iarList.value.filter(iar => {
+    const matchesSearch = search.value === '' ||
+      iar.iar_number?.toString().toLowerCase().includes(search.value.toLowerCase()) ||
+      iar.supplier_name?.toLowerCase().includes(search.value.toLowerCase()) ||
+      iar.inspection_status?.toLowerCase().includes(search.value.toLowerCase());
+    const matchesSupplier = !filterSupplier.value || iar.supplier_name === filterSupplier.value.value;
+    const matchesStatus = !filterStatus.value || iar.inspection_status === filterStatus.value.value;
+    const matchesDate = !filterDate.value || iar.date_received === filterDate.value;
+    return matchesSearch && matchesSupplier && matchesStatus && matchesDate;
+  });
+});
+const acceptedItems = computed(() => iarItems.value.filter(i => i.quantity_accepted > 0));
+const defectiveItems = computed(() => iarItems.value.filter(i => i.quantity_defective > 0));
+
+onMounted(fetchIarList);
+
+async function fetchIarList() {
+  try {
+    const res = await api.get('/receiving/iar/list');
+    iarList.value = res.data;
+  } catch (error) {
+    $q.notify({ type: 'negative', message: 'Failed to load IARs.' + error });
+    iarList.value = [];
+  }
+}
+
+async function viewItems(iar) {
+  selectedIar.value = iar;
+  try {
+    const res = await api.get(`/receiving/iar/items/${iar.id}`);
+    iarItems.value = res.data;
+    itemsDialog.value = true;
+  } catch (error) {
+    $q.notify({ type: 'negative', message: 'Failed to load IAR items.' + error });
+    iarItems.value = [];
+  }
+}
+
+async function submitScar() {
+  if (!scarReason.value) {
+    $q.notify({ type: 'negative', message: 'Please enter a SCAR reason.' });
+    return;
+  }
+  // Placeholder for API call
+  try {
+    // Replace with actual API endpoint when backend is ready
+    // await api.post('/receiving/iar/scar', { item_id: scarItem.value.id, reason: scarReason.value });
+    $q.notify({ type: 'positive', message: 'SCAR submitted for item: ' + scarItem.value.description });
+    scarDialog.value = false;
+  } catch (error) {
+    console.error(error);
+    $q.notify({ type: 'negative', message: 'Failed to submit SCAR.' });
+  }
+}
+
+function openEditScar(item) {
+  editScarItem.value = { ...item };
+  editScarReason.value = item.scar_reason || '';
+  editScarDialog.value = true;
+}
+
+async function updateScarReason() {
+  if (!editScarReason.value) {
+    $q.notify({ type: 'negative', message: 'Please enter a SCAR reason.' });
+    return;
+  }
+  try {
+    // Replace with actual API endpoint when backend is ready
+    // await api.post('/receiving/iar/scar', { item_id: editScarItem.value.id, reason: editScarReason.value });
+    editScarItem.value.scar_reason = editScarReason.value;
+    $q.notify({ type: 'positive', message: 'SCAR reason updated.' });
+    editScarDialog.value = false;
+    // Optionally refresh IAR items from backend
+  } catch (error) {
+    console.log(error);
+    $q.notify({ type: 'negative', message: 'Failed to update SCAR reason.' });
+  }
+}
+
+async function proceedNextStep() {
+  if (defectiveItems.value.some(i => i.scar_status !== 'Issued')) {
+    $q.notify({ type: 'negative', message: 'Cannot proceed: All SCARs must be issued.' });
+    return;
+  }
+  try {
+    const res = await api.post(`/receiving/iar/proceed-next-step/${selectedIar.value.id}`);
+    $q.notify({ type: 'positive', message: res.data.message || 'Proceeded to next step.' });
+    itemsDialog.value = false;
+    // Optionally refresh IAR list/status here
+  } catch (error) {
+    $q.notify({ type: 'negative', message: error.response?.data?.message || 'Failed to proceed to next step.' });
+  }
+}
+
+// function exportForm(type) {
+//   // Placeholder for export/print logic
+//   $q.notify({ type: 'info', message: `Exporting ${type} form...` });
+//   // You can implement PDF generation or open a print dialog here
+// }
+
+// function printAllForms() {
+//   $q.notify({ type: 'info', message: 'Printing all forms...' });
+//   // Implement print logic for all forms
+// }
+
+function previewScarForm(item) {
+  // Use inspection_scar.id for SCAR actions
+  const scarId = item.scar_id;
+  markScarIssued({ ...item, scar_id: scarId });
+  const baseUrl = 'http://localhost:8080/ascotinventory/api/v1';
+  scarPdfUrl.value = `${baseUrl}/receiving/iar/scar/preview/${scarId}`;
+  scarPreviewDialog.value = true;
+}
+
+async function markScarIssued(item) {
+  try {
+    const scarId = item.scar_id;
+    await api.post(`/receiving/iar/scar/mark-issued/${scarId}`);
+    item.status = 'Issued';
+    $q.notify({ type: 'positive', message: 'SCAR marked as Issued.' });
+    // Optionally refresh IAR items from backend
+  } catch (error) {
+    console.error(error);
+    $q.notify({ type: 'negative', message: 'Failed to mark SCAR as Issued.' });
+  }
+}
+</script>

@@ -1,0 +1,75 @@
+<?php namespace App\Controllers;
+use CodeIgniter\RESTful\ResourceController;
+use App\Models\PrModel;
+use App\Models\RequestModel;
+use App\Models\RequestItemModel;
+
+class WorkflowController extends ResourceController {
+        // POST /ascotinventory/api/v1/requests/send-to-budget/{request_id}
+        public function sendToBudget($request_id) {
+            $requestModel = new RequestModel();
+            $request = $requestModel->find($request_id);
+            if (!$request || $request['status'] !== 'Issuance_of_Items') {
+                return $this->failNotFound('Request not found or not eligible for budget allocation');
+            }
+            $requestModel->update($request_id, ['status' => 'Budget_allocated']);
+            return $this->respond(['success' => true, 'message' => 'Request sent to Budget Office and status updated.']);
+        }
+    
+    // POST /ascotinventory/api/v1/requests/pr/approve
+    public function approvePr() {
+        $json = $this->request->getJSON();
+        $prModel = new PrModel();
+        $requestModel = new RequestModel();
+        $itemModel = new RequestItemModel();
+
+        $pr = $prModel->find($json->pr_id);
+        if (!$pr) { return $this->failNotFound('PR not found.'); }
+
+        // Update per-item canvassed cost if provided
+        if (isset($json->items) && is_array($json->items)) {
+            foreach ($json->items as $item) {
+                if (isset($item->id) && isset($item->canvassed_unit_cost)) {
+                    $itemModel->update($item->id, [
+                        'canvassed_unit_cost' => $item->canvassed_unit_cost
+                    ]);
+                }
+            }
+        }
+
+        // Calculate total canvassed cost from items if not provided
+        $canvass_total_cost = $json->canvass_total_cost ?? 0;
+        if ($canvass_total_cost == 0 && isset($json->items) && is_array($json->items)) {
+            $canvass_total_cost = array_reduce($json->items, function($sum, $item) {
+                return $sum + ((float)$item->canvassed_unit_cost * (float)$item->quantity_requested);
+            }, 0);
+        }
+
+        // Determine status from frontend (approve/decline)
+        $status = $json->status ?? '';
+        if ($status === 'Reverted_to_Enduser') {
+            $prModel->update($json->pr_id, ['status' => 'Reverted_to_Enduser']);
+            $requestModel->update($pr['request_id'], ['status' => 'Reverted_to_Enduser']);
+            return $this->respond(['message' => 'PR declined and reverted to end user.']);
+        }
+
+        // CRITICAL LOGIC: Cost Check (VPAA Approval)
+        if ($canvass_total_cost > $json->initial_total_cost) {
+            $prModel->update($json->pr_id, ['status' => 'Declined_Cost_High']);
+            $requestModel->update($pr['request_id'], ['status' => 'Declined_Cost_High']);
+            return $this->fail('Request Declined: Canvass Cost exceeds Initial Cost.', 400);
+        }
+
+        // Approval Logic: VPAA_Signed_to_Procurement
+        $prModel->update($json->pr_id, [
+            'status' => 'VPAA_Signed_to_Procurement',
+            'approved_by' => $json->approver_id,
+            'canvassed_total_cost' => $canvass_total_cost
+        ]);
+        $requestModel->update($pr['request_id'], [
+            'status' => 'VPAA_Signed_to_Procurement',
+            'vpaa_approved_by' => $json->approver_id
+        ]);
+        return $this->respond(['message' => 'PR approved and sent to Procurement.']);
+    }
+}

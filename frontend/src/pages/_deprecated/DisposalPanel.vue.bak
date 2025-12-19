@@ -1,0 +1,15 @@
+<template>
+  <q-page padding>
+    <div class="text-h5 q-mb-md">Property Disposal & Audit (IIRUP/WMR)</div>
+    <q-card flat bordered class="q-pa-lg bg-orange-1 text-orange-9">
+      <div class="text-subtitle1 text-weight-bold">Module Functionality:</div>
+      <ul>
+        <li>List properties flagged as Unserviceable (via PRS/Inspection).</li>
+        <li>Generate **IIRUP** (Inventory and Inspection Report of Unserviceable Property).</li>
+        <li>Generate **WMR** (Waste Materials Report) after appraisal/sale/destruction.</li>
+        <li>Fetch **RPCPPE** (Report on the Physical Count of PPE) data for annual audit.</li>
+      </ul>
+      This module is ready for implementation based on the <code>disposal_reports</code> and <code>property_slips</code> tables.
+    </q-card>
+  </q-page>
+</template>

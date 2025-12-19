@@ -1,0 +1,43 @@
+<?php namespace App\Controllers;
+use CodeIgniter\RESTful\ResourceController;
+use App\Models\PropertySlipModel;
+
+class PropertyController extends ResourceController {
+    
+    // POST /ascotinventory/api/v1/inventory/property/issue
+    public function issueProperty() {
+        $json = $this->request->getJSON();
+        log_message('debug', 'Property Issuance Payload: ' . json_encode($json));
+        $slipModel = new PropertySlipModel();
+
+        $db = \Config\Database::connect();
+        $db->transStart();
+
+        $inventoryModel = new \App\Models\InventoryMasterModel();
+        foreach ($json->items as $item) {
+            log_message('debug', 'Issuing property slip for item: ' . json_encode($item));
+            $slipModel->insert([
+                'ris_id'               => $json->ris_id,
+                'receiving_id'         => $item->receiving_id,
+                'slip_number'          => $item->slip_number,
+                'slip_type'            => $item->form_type,
+                'unit_cost'            => $item->unit_cost,
+                'location'             => $item->location,
+                'issued_by'            => $json->issued_by_user_id,
+                'received_by'          => $json->received_by_user_id,
+            ]);
+            // Decrease inventory stock by 1 per item issued
+            if (isset($item->inventory_id)) {
+                $inventoryModel->set('total_stock', 'total_stock - 1', false)
+                    ->where('id', $item->inventory_id)
+                    ->update();
+            }
+        }
+
+        $db->transComplete();
+        log_message('debug', 'Property issuance transaction complete for RIS: ' . $json->ris_id);
+        return $this->respondCreated(['message' => 'Property Issued. ICS/PAR generated.']);
+    }
+    
+    // GET /ascotinventory/api/v1/inventory/property/pending/(:num) - Logic for getPendingItems (omitted for brevity)
+}

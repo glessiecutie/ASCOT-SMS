@@ -1,0 +1,86 @@
+<template>
+  <q-page class="q-pa-md">
+    <div class="row items-center q-mb-md">
+      <q-select v-model="selectedRequest" :options="requestOptions" label="Select Request" class="col-4" />
+      <q-btn label="Generate & Print Property Tags" color="primary" @click="generatePdf" class="q-ml-md" />
+    </div>
+    <div v-if="showPdf" class="q-mt-lg">
+      <iframe :src="pdfUrl" width="100%" height="900px" style="border:1px solid #333;"></iframe>
+
+    </div>
+    <div v-else-if="tags.length" class="q-mt-lg">
+      <div class="row">
+        <div class="col-6 q-pa-sm" v-for="col in 2" :key="col">
+          <div v-for="tag in tags.slice((col-1)*5, col*5)" :key="tag.id" class="q-mb-md">
+            <div class="property-tag">
+              <div class="row items-center">
+                <div class="col-auto">
+                  <img src="/icons/property-logo.png" alt="Logo" style="width:40px;" />
+                </div>
+                <div class="col">
+                  <div class="text-bold">ASCOT PROPERTY</div>
+                </div>
+              </div>
+              <div class="q-mt-xs">
+                <div><b>Category:</b> {{ tag.category }}</div>
+                <div><b>Details:</b> {{ tag.details }}</div>
+                <div><b>Unit:</b> {{ tag.unit }}</div>
+                <div><b>Qty:</b> {{ tag.qty }}</div>
+                <div><b>Location:</b> {{ tag.location }}</div>
+                <div><b>Property No:</b> {{ tag.property_no }}</div>
+                <div><b>Accountable Person:</b> {{ tag.accountable_person }}</div>
+                <div><b>Date of Inventory:</b> {{ tag.date_inventory }}</div>
+                <div><b>Signature:</b> ____________________</div>
+              </div>
+              <div class="q-mt-xs">
+                <img :src="tag.qrCode" alt="QR Code" style="width:60px;" />
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </q-page>
+</template>
+
+<script setup>
+import { ref, onMounted } from 'vue';
+import { api } from 'boot/axios';
+const selectedRequest = ref(null);
+const requestOptions = ref([]);
+const tags = ref([]);
+const showPdf = ref(false);
+const pdfUrl = ref('');
+
+onMounted(async () => {
+  // Fetch available requests
+  const res = await api.get('/inventory/property/requests');
+  requestOptions.value = res.data.map(r => ({ label: r.ris_number, value: r.id }));
+});
+
+// async function generateTags() {
+//   if (!selectedRequest.value) return;
+//   // Fetch items and generate QR codes
+//   const res = await api.get(`/inventory/property/tags/${selectedRequest.value.value}`);
+//   tags.value = res.data;
+//   // Each tag should have a qrCode field (base64 image)
+// }
+
+function generatePdf() {
+  if (!selectedRequest.value) return;
+  const baseUrl = "http://localhost:8080/ascotinventory/api/v1";
+  pdfUrl.value = `${baseUrl}/inventory/property/tags/pdf/${selectedRequest.value.value}`;
+  showPdf.value = true;
+}
+
+</script>
+
+<style scoped>
+.property-tag {
+  border: 1px solid #333;
+  padding: 8px;
+  border-radius: 4px;
+  background: #fff;
+  min-height: 180px;
+}
+</style>

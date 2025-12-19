@@ -1,0 +1,280 @@
+<template>
+  <q-card bordered flat class="q-ma-lg">
+    <q-card-section class="bg-blue-grey-1 text-weight-bold">
+      <div class="text-h6">Goods Delivered: Inspection and Acceptance Report (IAR)</div>
+    </q-card-section>
+
+    <q-card-section>
+      <q-list bordered separator>
+        <q-item v-for="pr in approvedDeliveries" :key="pr.id">
+          <q-item-section avatar>
+            <q-icon name="local_shipping" color="green-7" />
+          </q-item-section>
+
+          <q-item-section>
+            <q-item-label>PR #{{ pr.pr_number }} | Supplier: {{ pr.supplier_name }}</q-item-label>
+            <q-item-label caption>
+              PR approved and awaiting physical inspection by Inspectorate Team.
+            </q-item-label>
+          </q-item-section>
+
+          <q-item-section side>
+            <q-btn label="Complete IAR" color="green" @click="openIarDialog(pr)" />
+          </q-item-section>
+        </q-item>
+        <q-item v-if="approvedDeliveries.length === 0">
+          <q-item-section class="text-center text-grey-5 q-py-lg">
+            No approved PRs are ready for delivery/inspection.
+          </q-item-section>
+        </q-item>
+      </q-list>
+    </q-card-section>
+
+    <!-- IAR Dialog -->
+    <q-dialog v-model="iarDialog" persistent>
+      <q-card style="width: 90dvw; max-width: 90vw;">
+        <q-card-section class="bg-green-7 text-white">
+          <div class="text-h6">IAR: Inspect Delivery for PR #{{ selectedPR?.pr_number }}</div>
+        </q-card-section>
+        <q-form @submit="submitIar" class="q-pa-sm">
+          <q-card-section class="q-gutter-md">
+            <div class="row q-col-gutter-md">
+                <div class="col-4"><q-input v-model="iarForm.supplier_name" label="Supplier Name" filled required /></div>
+                <div class="col-4"><q-input v-model="iarForm.iar_number" label="IAR No. (Auto)" filled readonly /></div>
+                <div class="col-4"><q-input v-model="iarForm.date_received" label="Date Received" type="date" filled required /></div>
+            </div>
+
+            <q-markup-table flat bordered wrap-cells>
+              <thead>
+                <tr class="bg-blue-grey-2">
+                  <th>Description</th>
+                  <th class="text-center">Qty Ordered</th>
+                  <th class="text-center">Qty Delivered</th>
+                  <th class="text-center">Qty Accepted</th>
+                  <th class="text-center">Acceptance Status</th>
+                  <th class="text-center">Defective Qty</th>
+                  <th class="text-center">Defective Remarks</th>
+                  <th class="text-center">Remarks (SCARR)</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="item in iarForm.items" :key="item.pr_item_id">
+                  <td>{{ item.description }}</td>
+                  <td class="text-center">{{ item.quantity_ordered }}</td>
+                  <td><q-input v-model.number="item.quantity_delivered" type="number" dense borderless input-class="text-center" /></td>
+                  <td><q-input v-model.number="item.quantity_accepted" type="number" dense borderless input-class="text-center" :max="item.quantity_delivered" /></td>
+                  <td>
+                    <q-select v-model="item.acceptance_status" :options="['Accepted', 'Defective', 'Rejected']" dense borderless />
+                  </td>
+                  <td><q-input v-model.number="item.quantity_defective" type="number" dense borderless input-class="text-center" :max="item.quantity_delivered" placeholder="Defective Qty" @update:model-value="handleDefectiveChange(item)" /></td>
+                  <td><q-input v-model="item.defective_remarks" dense borderless placeholder="Defective remarks (optional)" /></td>
+                  <td><q-input v-model="item.remarks" dense borderless placeholder="e.g., Defective, Wrong item" /></td>
+                </tr>
+              </tbody>
+            </q-markup-table>
+
+            <div class="row q-col-gutter-lg q-mt-lg">
+              <div class="col-6">
+                <div class="text-weight-bold">INSPECTION CERTIFICATE</div>
+                <q-checkbox v-model="iarForm.passed" label="Inspected, verified, and/or found compliant." color="green" />
+                <q-input v-model="iarForm.sub_inspectors" label="Sub-Inspectors (comma separated)" filled placeholder="e.g. Juan Dela Cruz, Maria Santos" class="q-mt-sm" />
+                <div class="text-caption q-mt-sm">
+                  Inspected by: {{ userDetails.name || '' }} ({{ userDetails.role || '' }})
+                </div>
+              </div>
+              <div class="col-6">
+                <div class="text-weight-bold">ACCEPTANCE CERTIFICATE</div>
+                <q-input v-model="iarForm.accepted_by_user_id" type="hidden" style="display: none;" />
+                <div class="q-pa-sm bg-grey-2 text-weight-bold">{{ userDetails.name || '' }}</div>
+                <div class="text-caption">Accepted by</div>
+              </div>
+            </div>
+
+          </q-card-section>
+
+          <q-card-actions align="right" class="q-pa-md">
+            <q-btn label="Cancel" color="grey" flat v-close-popup />
+            <q-btn label="Save" color="primary" :loading="loading" @click="saveInspectionDetails" />
+            <q-btn label="Preview PDF" color="blue" :loading="loading" @click="previewIarPdf" />
+            <q-btn label="Submit IAR & Update Stock" type="submit" color="green" :loading="loading" :disable="!iarForm.passed" />
+          </q-card-actions>
+        </q-form>
+      </q-card>
+    </q-dialog>
+  </q-card>
+</template>
+
+<script setup>
+import { ref, onMounted } from 'vue';
+import { api } from 'boot/axios';
+import { useQuasar } from 'quasar';
+
+const $q = useQuasar();
+const approvedDeliveries = ref([]);
+const iarDialog = ref(false);
+const selectedPR = ref(null);
+const userDetails = JSON.parse(localStorage.getItem('userDetails')) || {};
+
+const iarForm = ref({
+  passed: false,
+  accepted_by_user_id: userDetails.id || ''
+});
+
+// Fallback user details from localStorage if userStore.details is missing
+
+onMounted(fetchReadyForIar);
+
+async function fetchReadyForIar() {
+  try {
+    const res = await api.get('/receiving/iar/readyforiar');
+    approvedDeliveries.value = res.data;
+  } catch (error) {
+    $q.notify({ type: 'negative', message: 'Failed to load PRs for IAR.'+ error });
+    approvedDeliveries.value = [];
+  }
+}
+
+async function previewIarPdf() {
+  try {
+    const payload = {
+      ...iarForm.value,
+      inspected_by_user_id: userDetails.id || '',
+      items: iarForm.value.items // Preview all items
+    };
+    const res = await api.post('/receiving/iar/previewIarPdf', payload, { responseType: 'blob' });
+    const url = window.URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }));
+    window.open(url, '_blank');
+  } catch (error) {
+    console.error('PDF Preview Error:', error);
+    $q.notify({ type: 'negative', message: 'Failed to generate PDF preview.' });
+  }
+}
+
+async function openIarDialog(pr) {
+    selectedPR.value = pr;
+    iarForm.value.pr_id = pr.id;
+    // Try to fetch existing inspection_acceptance details
+    try {
+      const res = await api.get(`/receiving/iar/form/${pr.id}`);
+      if (res.data && res.data.iar_number) {
+        // Pre-fill form with existing data
+        iarForm.value.iar_number = res.data.iar_number;
+        iarForm.value.supplier_name = res.data.supplier_name || '';
+        // Format date_received to YYYY-MM-DD for date input
+        if (res.data.date_received) {
+          const d = new Date(res.data.date_received);
+          if (!isNaN(d.getTime())) {
+            iarForm.value.date_received = d.toISOString().slice(0, 10);
+          } else {
+            iarForm.value.date_received = '';
+          }
+        } else {
+          iarForm.value.date_received = '';
+        }
+        iarForm.value.passed = res.data.inspection_status === 'Accepted';
+        iarForm.value.sub_inspectors = res.data.sub_inspector || '';
+        iarForm.value.accepted_by_user_id = res.data.accepted_by || userDetails.id || '';
+        iarForm.value.items = (res.data.items || []).map(item => ({
+          pr_item_id: item.pr_item_id,
+          request_id: item.request_id,
+          description: item.description,
+          unit: item.unit,
+          unit_cost: item.unit_cost || item.estimated_unit_cost,
+          quantity_ordered: item.quantity_ordered,
+          quantity_delivered: item.quantity_delivered,
+          quantity_accepted: item.quantity_accepted,
+          quantity_defective: item.quantity_defective || 0,
+          defective_remarks: item.defective_remarks || '',
+          acceptance_status: item.acceptance_status || 'Accepted',
+          remarks: item.remarks || ''
+        }));
+      } else {
+        // No existing IAR, use default values
+        iarForm.value.supplier_name = '';
+        iarForm.value.items = (pr.items || []).map(item => ({
+          pr_item_id: item.id ?? item.pr_item_id,
+          description: item.description,
+          unit: item.unit,
+          unit_cost: item.estimated_unit_cost,
+          quantity_ordered: item.quantity_requested,
+          quantity_delivered: item.quantity_requested,
+          quantity_accepted: item.quantity_requested,
+          quantity_defective: 0,
+          defective_remarks: '',
+          acceptance_status: 'Accepted',
+          remarks: ''
+        }));
+        iarForm.value.iar_number = `IAR-${new Date().getFullYear()}-${Math.floor(Math.random() * 1000)}`;
+      }
+    } catch (error) {
+      // Fallback to default if error
+      console.error('Fetch IAR Form Error:', error);
+      iarForm.value.supplier_name = '';
+        iarForm.value.items = (pr.items || []).map(item => ({
+          pr_item_id: item.id ?? item.pr_item_id,
+          description: item.description,
+          unit: item.unit,
+          unit_cost: item.estimated_unit_cost,
+          quantity_ordered: item.quantity_requested,
+          quantity_delivered: item.quantity_requested,
+          quantity_accepted: item.quantity_requested,
+          quantity_defective: 0,
+          defective_remarks: '',
+          acceptance_status: 'Accepted',
+          remarks: ''
+        }));
+      iarForm.value.iar_number = `IAR-${new Date().getFullYear()}-${Math.floor(Math.random() * 1000)}`;
+    }
+    iarDialog.value = true;
+}
+async function saveInspectionDetails() {
+  try {
+    const payload = {
+      ...iarForm.value,
+      inspected_by_user_id: userDetails.id || '',
+      items: iarForm.value.items // Save all items for review
+    };
+    await api.post('/receiving/iar/saveInspectionDetails', payload);
+    $q.notify({ type: 'positive', message: 'Inspection details saved for review.' });
+  } catch (error) {
+    console.error('Save Inspection Error:', error);
+    $q.notify({ type: 'negative', message: 'Failed to save inspection details.' });
+  }
+}
+function handleDefectiveChange(item) {
+  if (typeof item.quantity_defective === 'number' && item.quantity_defective >= 0) {
+    item.quantity_accepted = Math.max(0, item.quantity_delivered - item.quantity_defective);
+  }
+}
+
+async function submitIar() {
+    iarDialog.value = true;
+    try {
+        // Only include items that are accepted and marked as 'Accepted'
+        const acceptedItems = iarForm.value.items.filter(item => {
+            return item.quantity_accepted > 0 && item.acceptance_status === 'Accepted';
+        });
+        const payload = {
+            ...iarForm.value,
+            inspected_by_user_id: userDetails.id || '',
+            items: acceptedItems.map(item => ({
+                ...item,
+                quantity_rejected: item.quantity_delivered - item.quantity_accepted,
+                unit_cost: item.unit_cost
+            }))
+        };
+
+        await api.post('/receiving/iar/submit', payload);
+
+        $q.notify({ type: 'positive', message: 'IAR Submitted! Only accepted items will be issued.' });
+        iarDialog.value = false;
+        await fetchReadyForIar();
+
+    } catch (error) {
+        console.error('IAR Submission Error:', error.response?.data || error);
+        $q.notify({ type: 'negative', message: 'Failed to submit IAR.' });
+    } finally {
+        iarDialog.value = false;
+    }
+}
+</script>

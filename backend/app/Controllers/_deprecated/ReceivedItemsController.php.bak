@@ -1,0 +1,158 @@
+<?php
+
+namespace App\Controllers;
+
+use CodeIgniter\RESTful\ResourceController;
+
+class ReceivedItemsController extends ResourceController
+{
+    protected $format = 'json';
+
+    /**
+     * Get all received items (RSMI, ICS, PAR)
+     */
+    public function index()
+    {
+        $db = \Config\Database::connect();
+        $receivedItems = [];
+
+        // Get RSMI items
+        $rsmiBuilder = $db->table('rsmi r');
+        $rsmiBuilder->select("r.id, 'RSMI' as form_type, r.rsmi_no as form_number, 
+                              o.name as office_name, fc.name as fund_cluster_name, 
+                              r.date as date_received, r.received_by");
+        $rsmiBuilder->join('offices o', 'o.id = r.office_id', 'left');
+        $rsmiBuilder->join('fund_clusters fc', 'fc.id = r.fund_cluster_id', 'left');
+        $rsmiBuilder->where('r.status', 'signed');
+        $rsmiItems = $rsmiBuilder->get()->getResultArray();
+        $receivedItems = array_merge($receivedItems, $rsmiItems);
+
+        // Get ICS items
+        $icsBuilder = $db->table('property_slips ps');
+        $icsBuilder->select("ps.id, 'ICS' as form_type, ps.ics_no as form_number, 
+                            o.name as office_name, fc.name as fund_cluster_name, 
+                            ps.date as date_received, ps.received_by");
+        $icsBuilder->join('offices o', 'o.id = ps.office_id', 'left');
+        $icsBuilder->join('fund_clusters fc', 'fc.id = ps.fund_cluster_id', 'left');
+        $icsBuilder->where('ps.status', 'signed');
+        $icsItems = $icsBuilder->get()->getResultArray();
+        $receivedItems = array_merge($receivedItems, $icsItems);
+
+        // Get PAR items
+        $parBuilder = $db->table('property_acknowledgement_receipt par');
+        $parBuilder->select("par.id, 'PAR' as form_type, par.par_no as form_number, 
+                            o.name as office_name, fc.name as fund_cluster_name, 
+                            par.date as date_received, par.received_by");
+        $parBuilder->join('offices o', 'o.id = par.office_id', 'left');
+        $parBuilder->join('fund_clusters fc', 'fc.id = par.fund_cluster_id', 'left');
+        $parBuilder->where('par.status', 'signed');
+        $parItems = $parBuilder->get()->getResultArray();
+        $receivedItems = array_merge($receivedItems, $parItems);
+
+        // Sort by date received (newest first)
+        usort($receivedItems, function($a, $b) {
+            return strtotime($b['date_received']) - strtotime($a['date_received']);
+        });
+
+        return $this->respond($receivedItems);
+    }
+
+    /**
+     * Get details of a specific received item
+     */
+    public function show($formType = null, $id = null)
+    {
+        $db = \Config\Database::connect();
+        
+        $formType = strtoupper($formType);
+        $item = null;
+
+        switch ($formType) {
+            case 'RSMI':
+                $builder = $db->table('rsmi r');
+                $builder->select('r.*, o.name as office_name, fc.name as fund_cluster_name');
+                $builder->join('offices o', 'o.id = r.office_id', 'left');
+                $builder->join('fund_clusters fc', 'fc.id = r.fund_cluster_id', 'left');
+                $builder->where('r.id', $id);
+                $item = $builder->get()->getRowArray();
+                
+                if ($item) {
+                    // Get items
+                    $itemsBuilder = $db->table('rsmi_items ri');
+                    $itemsBuilder->select('ri.*, im.description');
+                    $itemsBuilder->join('inventory_master im', 'im.id = ri.inventory_id', 'left');
+                    $itemsBuilder->where('ri.rsmi_id', $id);
+                    $item['items'] = $itemsBuilder->get()->getResultArray();
+                }
+                break;
+
+            case 'ICS':
+                $builder = $db->table('property_slips ps');
+                $builder->select('ps.*, o.name as office_name, fc.name as fund_cluster_name');
+                $builder->join('offices o', 'o.id = ps.office_id', 'left');
+                $builder->join('fund_clusters fc', 'fc.id = ps.fund_cluster_id', 'left');
+                $builder->where('ps.id', $id);
+                $item = $builder->get()->getRowArray();
+                
+                if ($item) {
+                    // Get items
+                    $itemsBuilder = $db->table('property_slip_items psi');
+                    $itemsBuilder->select('psi.*, im.description');
+                    $itemsBuilder->join('inventory_master im', 'im.id = psi.inventory_id', 'left');
+                    $itemsBuilder->where('psi.slip_id', $id);
+                    $item['items'] = $itemsBuilder->get()->getResultArray();
+                }
+                break;
+
+            case 'PAR':
+                $builder = $db->table('property_acknowledgement_receipt par');
+                $builder->select('par.*, o.name as office_name, fc.name as fund_cluster_name');
+                $builder->join('offices o', 'o.id = par.office_id', 'left');
+                $builder->join('fund_clusters fc', 'fc.id = par.fund_cluster_id', 'left');
+                $builder->where('par.id', $id);
+                $item = $builder->get()->getRowArray();
+                
+                if ($item) {
+                    // Get items
+                    $itemsBuilder = $db->table('par_items pi');
+                    $itemsBuilder->select('pi.*, im.description');
+                    $itemsBuilder->join('inventory_master im', 'im.id = pi.inventory_id', 'left');
+                    $itemsBuilder->where('pi.par_id', $id);
+                    $item['items'] = $itemsBuilder->get()->getResultArray();
+                }
+                break;
+
+            default:
+                return $this->fail('Invalid form type');
+        }
+
+        if (!$item) {
+            return $this->failNotFound('Item not found');
+        }
+
+        return $this->respond($item);
+    }
+
+    /**
+     * Get items by IDs (for populating PTR/PRS forms)
+     */
+    public function getItemsByIds()
+    {
+        $db = \Config\Database::connect();
+        $ids = $this->request->getGet('ids');
+        
+        if (empty($ids)) {
+            return $this->respond([]);
+        }
+
+        $idsArray = explode(',', $ids);
+        
+        $builder = $db->table('inventory_master im');
+        $builder->select('im.*');
+        $builder->whereIn('im.id', $idsArray);
+        
+        $items = $builder->get()->getResultArray();
+        
+        return $this->respond($items);
+    }
+}

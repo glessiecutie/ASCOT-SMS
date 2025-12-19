@@ -1,0 +1,351 @@
+<template>
+  <q-page padding>
+    <q-card class="q-pa-sm">
+      <q-card-section class="bg-orange-1 text-weight-bold q-mb-md">
+        <div class="text-h6 text-orange-10">Validate Proposal of Procurement</div>
+      </q-card-section>
+
+      <div v-if="!isAuthorized">
+        <q-banner class="bg-grey-2 text-grey-8 q-pa-md q-mt-md" rounded dense>
+          You are not authorized to view or approve Purchase Requests. Only VPAA or AdminAide can access this page.
+        </q-banner>
+      </div>
+
+      <div v-else>
+        <q-table
+          v-if="risRequests.length > 0"
+          :rows="risRequests"
+          :columns="columns"
+          row-key="id"
+          :loading="loading"
+          title="Requests Created by You"
+        >
+          <template v-slot:body-cell-office_id="props">
+            <td>{{ props.row.office_name || props.row.office_id }}</td>
+          </template>
+          <template v-slot:body-cell-action="props">
+            <td>
+              <q-btn label="View Details" color="primary" size="sm" @click="openApprovalDialog(props.row)" />
+            </td>
+          </template>
+        </q-table>
+        <q-list v-if="risRequests.length === 0" bordered separator>
+          <q-item >
+            <q-item-section class="text-center text-grey-5 q-py-lg">
+              No RIS Proposals are currently pending for validation and approval.
+            </q-item-section>
+          </q-item>
+        </q-list>
+
+        <!-- Approval Dialog (Cost Check Logic) -->
+        <q-dialog v-model="approvalDialog" persistent>
+          <q-card style="width: 90vw; max-width: 90vw;">
+            <q-card-section class="bg-primary text-white">
+              <div class="text-h6">VPAA Approval: Cost Check</div>
+            </q-card-section>
+            <q-card-section class="q-gutter-sm">
+                <div v-if="prDetails">
+                  <div class="text-h6">RIS Details</div>
+                  <div class="q-mb-xs"><b>RIS #:</b> {{ prDetails.ris_number || prDetails.pr?.pr_number }}</div>
+                  <div class="q-mb-xs"><b>Requestor:</b> {{ prDetails.requestor?.full_name }} ({{ prDetails.requestor?.role }})</div>
+                  <div class="q-mb-xs"><b>Department:</b> {{ prDetails.office?.name }}</div>
+                  <div class="q-mb-xs"><b>Purpose:</b> {{ prDetails.purpose }}</div>
+                  <div class="q-mb-xs"><b>Status:</b> {{ prDetails.status }}</div>
+                  <q-separator class="q-my-sm" />
+                  <div class="text-h6 q-mb-xs">Items Requested</div>
+                  <q-table
+                    :rows="prDetails.items"
+                    :columns="itemColumns"
+                    dense
+                    flat
+                    row-key="id"
+                    class="q-mb-md"
+                  >
+                    <template v-slot:body-cell-canvassed_unit_cost="props">
+                      <div class="flex flex-center" style="justify-content: flex-end;">
+                        <q-input
+                          v-model.number="props.row.canvassed_unit_cost"
+                          type="number"
+                          dense
+                          outlined
+                          style="max-width: 120px; text-align: right;"
+                          :disable="loading"
+                        />
+                      </div>
+                    </template>
+                  </q-table>
+                  <div class="text-subtitle2">Est. Cost: {{ formatCurrency(estimatedTotalCost) }}</div>
+                  <div class="text-subtitle2">Canvassed Cost: {{ formatCurrency(canvassedTotalCost) }}</div>
+                  <q-separator class="q-my-sm" />
+                  <div v-if="prDetails.files && prDetails.files.length" class="q-mt-md">
+                    <div class="text-h6 q-mb-xs">Viewable Files</div>
+                    <q-list bordered>
+                      <q-item v-for="file in prDetails.files" :key="file.id">
+                        <q-item-section>
+                          <template v-if="/\.(pdf)$/i.test(file.filename)">
+                            <q-btn
+                              :label="file.original_name || file.filename"
+                              color="primary"
+                              size="sm"
+                              @click="showPdf(`/requests/ris/files/download/${file.filename}`)"
+                              flat
+                            />
+                          </template>
+                          <template v-else-if="/\.(doc|docx|xls|xlsx)$/i.test(file.filename)">
+                            <q-btn
+                              :label="file.original_name || file.filename"
+                              color="secondary"
+                              size="sm"
+                              :href="getOfficeViewerUrl(file.filename)"
+                              target="_blank"
+                              flat
+                            />
+                          </template>
+                          <template v-else>
+                            <q-btn
+                              :label="file.original_name || file.filename"
+                              color="grey"
+                              size="sm"
+                              :href="`/requests/ris/files/download/${file.filename}`"
+                              target="_blank"
+                              flat
+                            />
+                          </template>
+                        </q-item-section>
+                        <q-item-section side>
+                          <span class="text-caption">{{ file.uploaded_at }}</span>
+                        </q-item-section>
+                      </q-item>
+                    </q-list>
+                  </div>
+                </div>
+              <div v-else class="text-grey-7">Loading details...</div>
+            </q-card-section>
+            <q-card-actions align="right">
+              <q-btn flat label="Cancel" color="grey" v-close-popup />
+              <q-btn
+                label="Decline"
+                color="negative"
+                @click="declineProposal"
+                :loading="loading"
+              />
+              <q-btn
+                label="Approve RIS"
+                color="positive"
+                @click="approveProposal"
+                :loading="loading"
+              />
+            </q-card-actions>
+          </q-card>
+        </q-dialog>
+
+        <!-- PDF Preview Dialog -->
+        <q-dialog v-model="pdfDialog" maximized>
+          <q-card>
+            <q-card-section>
+              <iframe :src="pdfUrl" width="100%" height="80vh" frameborder="0"></iframe>
+            </q-card-section>
+            <q-card-actions align="right">
+              <q-btn flat label="Close" color="primary" v-close-popup />
+            </q-card-actions>
+          </q-card>
+        </q-dialog>
+      </div>
+    </q-card>
+  </q-page>
+</template>
+
+<script setup>
+// Columns for RIS requests table
+const statusDescriptions = {
+  Submitted: 'Request submitted and awaiting validation.',
+  Validated: 'Request validated and ready for PR creation.',
+  PR_Created: 'Purchase Request created.',
+  VPAA_Signed_to_Procurement: 'VPAA signed and sent to Procurement.',
+  Reverted_to_Enduser: 'Request reverted to end user for correction.',
+  Proceed_to_Purchase: 'Proceeding to purchase.',
+  For_Inspection: 'Items ready for inspection.',
+  Items_Preparation: 'Items are being prepared.',
+  Issuance_of_Items: 'Items are being issued.',
+  Budget_allocated: 'Budget has been allocated.'
+};
+
+function getStatusDescription(row) {
+  return statusDescriptions[row.status] || row.status;
+}
+
+// Update columns array to use getStatusDescription for status field
+const columns = [
+  { name: 'ris_number', label: 'RIS #', field: 'ris_number', align: 'left' },
+  { name: 'purpose', label: 'Purpose', field: 'purpose', align: 'left' },
+  { name: 'office_id', label: 'Office', field: 'office_id', align: 'left' },
+  { name: 'status', label: 'Status', field: getStatusDescription, align: 'center' },
+  { name: 'action', label: 'Action', field: 'action', align: 'center' }
+];
+import { ref, onMounted, computed } from 'vue';
+import { api } from 'boot/axios';
+import { useUserStore } from 'stores/user-store';
+import { useQuasar } from 'quasar';
+
+const $q = useQuasar();
+const userStore = useUserStore();
+const loading = ref(false);
+
+const risRequests = ref([]);
+const approvalDialog = ref(false);
+const selectedPR = ref(null);
+const prDetails = ref(null);
+const pdfDialog = ref(false);
+const pdfUrl = ref('');
+
+const itemColumns = [
+  { name: 'description', label: 'Description', field: 'description', align: 'left' },
+  { name: 'unit', label: 'Unit', field: 'unit', align: 'center' },
+  { name: 'quantity_requested', label: 'Qty Requested', field: 'quantity_requested', align: 'center' },
+  { name: 'estimated_unit_cost', label: 'Est. Unit Cost', field: 'estimated_unit_cost', align: 'right', format: val => formatCurrency(val) },
+  { name: 'canvassed_unit_cost', label: "Supplier's Canvassed Cost", field: 'canvassed_unit_cost', align: 'right',
+    required: true,
+    editable: true,
+    format: val => formatCurrency(val)
+  }
+];
+
+const formatCurrency = (val) => {
+  return '₱ ' + Number(val).toLocaleString('en-PH', { minimumFractionDigits: 2 });
+};
+
+function calculateTotalCost(items) {
+  if (!items || !Array.isArray(items)) return 0;
+  return items.reduce((sum, item) => sum + (Number(item.estimated_unit_cost) * Number(item.quantity_requested)), 0);
+}
+
+const estimatedTotalCost = computed(() => {
+  if (!prDetails.value || !prDetails.value.items) return 0;
+  return prDetails.value.items.reduce((sum, item) => sum + (Number(item.estimated_unit_cost) * Number(item.quantity_requested)), 0);
+});
+
+const canvassedTotalCost = computed(() => {
+  if (!prDetails.value || !prDetails.value.items) return 0;
+  return prDetails.value.items.reduce((sum, item) => sum + (Number(item.canvassed_unit_cost || 0) * Number(item.quantity_requested)), 0);
+});
+
+async function openApprovalDialog(pr) {
+  selectedPR.value = pr;
+  try {
+    // Fetch RIS details (if needed, or use pr directly)
+    prDetails.value = { ...pr };
+
+    // Fetch request items
+    const itemsRes = await api.get(`/requests/ris/items/${pr.id}`);
+    prDetails.value.items = itemsRes.data;
+
+    // Fetch uploaded files
+    const filesRes = await api.get(`/ris/requirements/${pr.id}`);
+    prDetails.value.files = Array.isArray(filesRes.data) ? filesRes.data : [];
+
+    // Calculate initial total cost if missing
+    if (!prDetails.value.initial_total_cost || isNaN(prDetails.value.initial_total_cost)) {
+      prDetails.value.initial_total_cost = calculateTotalCost(prDetails.value.items);
+    }
+  } catch (error) {
+    $q.notify({ type: 'negative', message: 'Failed to load RIS details.' + error });
+    prDetails.value = null;
+  }
+  approvalDialog.value = true;
+}
+
+
+async function fetchRisRequests() {
+  loading.value = true;
+  try {
+    const res = await api.get(`/requests/ris/list?status=Submitted`);
+    risRequests.value = res.data;
+  } catch (error) {
+    $q.notify({ type: 'negative', message: 'Failed to load RIS requests.' + error });
+    risRequests.value = [];
+  } finally {
+    loading.value = false;
+  }
+}
+
+// async function fetchPendingPRs() {
+//   try {
+//     const res = await api.get('/requests/pr/list?status=Pending_Approval');
+//     // Auto-calculate estimated cost for each PR if missing
+//     pendingPRs.value = res.data.map(pr => {
+//       if (!pr.initial_total_cost || isNaN(pr.initial_total_cost)) {
+//         pr.initial_total_cost = calculateTotalCost(pr.items || []);
+//       }
+//       return pr;
+//     });
+//   } catch (error) {
+//     $q.notify({ type: 'negative', message: 'Failed to load pending PRs.'+ error });
+//     pendingPRs.value = [];
+//   }
+// }
+
+
+async function approveProposal() {
+  loading.value = true;
+  try {
+    const payload = {
+      ris_id: selectedPR.value.id,
+      approver_id: userStore.details.id,
+      status: 'Validated'
+    };
+    // API Route: /requests/ris/validate
+    await api.post('/requests/ris/validate', payload);
+    $q.notify({ type: 'positive', message: 'RIS approved and validated.' });
+    approvalDialog.value = false;
+    await fetchRisRequests();
+  } catch (error) {
+    const message = error.response?.data?.message || 'RIS Approval Failed.';
+    $q.notify({ type: 'negative', message: message, timeout: 5000 });
+  } finally {
+    loading.value = false;
+  }
+}
+
+async function declineProposal() {
+  loading.value = true;
+  try {
+    const payload = {
+      ris_id: selectedPR.value.id,
+      approver_id: userStore.details.id,
+      status: 'Reverted_to_Enduser'
+    };
+    // API Route: /requests/ris/validate
+    await api.post('/requests/ris/validate', payload);
+    $q.notify({ type: 'warning', message: 'RIS proposal declined and reverted to end user.' });
+    approvalDialog.value = false;
+    await fetchRisRequests();
+  } catch (error) {
+    const message = error.response?.data?.message || 'Decline failed.';
+    $q.notify({ type: 'negative', message: message, timeout: 5000 });
+  } finally {
+    loading.value = false;
+  }
+}
+
+const allowedRoles = ['VPAA', 'AdminAide', 'SuperAdmin'];
+const isAuthorized = ref(false);
+onMounted(() => {
+  if (userStore.details && allowedRoles.includes(userStore.details.role)) {
+    isAuthorized.value = true;
+    fetchRisRequests();
+  } else {
+    isAuthorized.value = false;
+  }
+});
+
+// Helper for Office Online Viewer URL
+function getOfficeViewerUrl(filename) {
+  return `https://view.officeapps.live.com/op/view.aspx?src=${window.location.origin}/requests/ris/files/download/${filename}`;
+}
+
+function showPdf(url) {
+  pdfUrl.value = url;
+  pdfDialog.value = true;
+}
+
+</script>

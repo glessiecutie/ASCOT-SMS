@@ -1,0 +1,467 @@
+<template>
+  <q-page class="q-pa-md">
+    <div class="text-h5 q-mb-md">Document Preparation</div>
+    <q-card>
+      <q-table
+        :rows="pendingPRs"
+        :columns="columns"
+        row-key="id"
+        :loading="loading"
+      >
+        <template v-slot:body-cell-action="props">
+          <td>
+            <q-btn v-if="!isReportPreparedForRow(props.row)" label="Validate" color="primary" size="sm" @click="openDetailsDialog(props.row)" />
+
+            <q-btn label="Preview RSMI" color="primary" size="sm" class="q-ml-sm" @click="previewRsmi(props.row)" />
+            <q-btn label="Preview RPCI" color="secondary" size="sm" class="q-ml-sm" @click="previewRpci(props.row)" />
+            <q-btn
+              label="Move to Inspection"
+              color="positive"
+              size="sm"
+              class="q-ml-sm"
+              :disable="!isReportPreparedForRow(props.row)"
+              @click="moveToInspection(props.row)"
+            />
+          </td>
+        </template>
+      </q-table>
+    </q-card>
+    <q-dialog v-model="showDetailsDialog">
+      <q-card style="min-width:90dvw; max-width:90dvw;">
+        <q-card-section class="bg-primary text-white row items-center q-pa-md" style="border-top-left-radius:8px; border-top-right-radius:8px;">
+          <q-icon name="description" size="32px" class="q-mr-md" />
+          <div class="text-h6">RIS Details & Update Actual Unit Cost</div>
+          <q-space />
+          <q-btn icon="close" flat round dense color="white" v-close-popup @click="showDetailsDialog = false" />
+        </q-card-section>
+        <q-separator />
+        <q-card-section class="q-pa-md">
+          <div class="text-subtitle1 text-weight-bold q-mb-sm">Request Items</div>
+          <q-table
+            :rows="detailsItems"
+            :columns="updateColumns"
+            row-key="id"
+            dense
+            flat
+            bordered
+          >
+            <template v-slot:body-cell-actual_unit_cost="props">
+              <q-td :props="props">
+                <q-input v-model.number="props.row.actual_unit_cost" type="number" min="0" dense outlined placeholder="Enter Actual Unit Cost" />
+              </q-td>
+            </template>
+            <template v-slot:body-cell-balance_per_card="props">
+              <q-td :props="props">
+                <q-input v-model.number="props.row.balance_per_card" type="number" min="0" dense outlined placeholder="Balance Per Card" />
+              </q-td>
+            </template>
+            <template v-slot:body-cell-on_hand_per_count="props">
+              <q-td :props="props">
+                <q-input v-model.number="props.row.on_hand_per_count" type="number" min="0" dense outlined placeholder="On Hand Per Count" />
+              </q-td>
+            </template>
+            <template v-slot:body-cell-shortage_overage_qty="props">
+              <q-td :props="props">
+                <q-input v-model.number="props.row.shortage_overage_qty" type="number" min="0" dense outlined placeholder="Shortage/Overage Qty" />
+              </q-td>
+            </template>
+            <template v-slot:body-cell-shortage_overage_value="props">
+              <q-td :props="props">
+                <q-input v-model.number="props.row.shortage_overage_value" type="number" min="0" dense outlined placeholder="Shortage/Overage Value" />
+              </q-td>
+            </template>
+            <template v-slot:body-cell-remarks="props">
+              <q-td :props="props">
+                <q-input v-model="props.row.remarks" type="text" dense outlined placeholder="Remarks" />
+              </q-td>
+            </template>
+            <template v-slot:body-cell-item_number="props">
+              <q-td :props="props">
+                <q-input v-model.number="props.row.item_number" type="number" min="1" dense outlined placeholder="Item Number" />
+              </q-td>
+            </template>
+            <template v-slot:body-cell-stock_number="props">
+              <q-td :props="props">
+                <q-input v-model="props.row.stock_number" type="text" dense outlined placeholder="Stock Number" />
+              </q-td>
+            </template>
+          </q-table>
+          <div v-if="detailsItems.length === 0" class="text-grey">No items found.</div>
+        </q-card-section>
+        <q-separator />
+        <q-card-section class="row q-gutter-md q-mt-md">
+          <q-btn
+            label="Prepare RSMI and RPCI"
+            color="indigo"
+            :disable="!canPrepareRsmi"
+            @click="prepareRsmi"
+          />
+        </q-card-section>
+      </q-card>
+    </q-dialog>
+        <q-dialog v-model="showRsepiPdf" persistent maximized>
+          <q-card>
+            <q-card-section class="row items-center bg-secondary text-white">
+              <q-icon name="picture_as_pdf" size="32px" class="q-mr-md" />
+              <div class="text-h6">RSEPI PDF Preview</div>
+              <q-space />
+              <q-btn icon="close" flat round dense color="white" v-close-popup @click="showRsepiPdf = false" />
+            </q-card-section>
+            <q-separator />
+            <q-card-section>
+              <iframe v-if="rsepiPdfUrl" :src="rsepiPdfUrl" width="100%" height="700px" style="border:none;" />
+              <div v-else class="text-grey">PDF preview not available.</div>
+            </q-card-section>
+          </q-card>
+        </q-dialog>
+    <q-separator class="q-my-md" />
+    <div v-if="responseMessage" class="q-mt-md text-positive">{{ responseMessage }}</div>
+    <q-dialog v-model="showRsmiPdf" persistent maximized>
+      <q-card>
+        <q-card-section class="row items-center bg-primary text-white">
+          <q-icon name="picture_as_pdf" size="32px" class="q-mr-md" />
+          <div class="text-h6">RSMI PDF Preview</div>
+          <q-space />
+          <q-btn icon="close" flat round dense color="white" v-close-popup @click="showRsmiPdf = false" />
+        </q-card-section>
+        <q-separator />
+        <q-card-section>
+          <iframe v-if="rsmiPdfUrl" :src="rsmiPdfUrl" width="100%" height="700px" style="border:none;" />
+          <div v-else class="text-grey">PDF preview not available.</div>
+        </q-card-section>
+      </q-card>
+    </q-dialog>
+
+    <q-dialog v-model="showRpciPdf" persistent maximized>
+      <q-card>
+        <q-card-section class="row items-center bg-secondary text-white">
+          <q-icon name="picture_as_pdf" size="32px" class="q-mr-md" />
+          <div class="text-h6">RPCI PDF Preview</div>
+          <q-space />
+          <q-btn icon="close" flat round dense color="white" v-close-popup @click="showRpciPdf = false" />
+        </q-card-section>
+        <q-separator />
+        <q-card-section>
+          <iframe v-if="rpciPdfUrl" :src="rpciPdfUrl" width="100%" height="700px" style="border:none;" />
+          <div v-else class="text-grey">PDF preview not available.</div>
+        </q-card-section>
+      </q-card>
+    </q-dialog>
+  </q-page>
+</template>
+
+<script setup>
+const selectedRow = ref(null);
+const showDetailsDialog = ref(false);
+const detailsItems = ref([]);
+const detailsRsmiPdfUrl = ref('');
+const detailsRsepiPdfUrl = ref('');
+const showRsepiPdf = ref(false);
+const rsepiPdfUrl = ref('');
+import { ref, onMounted, computed } from 'vue';
+import { api } from 'boot/axios';
+// import { inventoryRoutes } from 'src/api/inventoryRoutes';
+import { useQuasar } from 'quasar';
+
+const $q = useQuasar();
+const responseMessage = ref('');
+const pendingPRs = ref([]);
+const loading = ref(false);
+const showRsmiPdf = ref(false);
+const rsmiPdfUrl = ref('');
+const showRpciPdf = ref(false);
+const rpciPdfUrl = ref('');
+
+const columns = [
+  { name: 'ris_number', label: 'RIS No.', field: 'ris_number', align: 'left', required: true },
+  { name: 'office_name', label: 'Office', field: 'office_name', align: 'left' },
+  { name: 'fund_cluster', label: 'Fund Cluster', field: 'fund_cluster', align: 'left' },
+  { name: 'purpose', label: 'Purpose', field: 'purpose', align: 'left' },
+  { name: 'initial_total_cost', label: 'Total Cost', field: 'initial_total_cost', align: 'right' },
+  { name: 'action', label: 'Action', field: () => '', align: 'center' },
+];
+
+const updateColumns = [
+  { name: 'item_number', label: 'Item Number', field: 'item_number', align: 'center' },
+  { name: 'description', label: 'Article/Description', field: 'description', align: 'left' },
+  { name: 'stock_number', label: 'Stock Number', field: 'stock_number', align: 'center' },
+  { name: 'unit', label: 'Unit of Measure', field: 'unit', align: 'center' },
+  { name: 'actual_unit_cost', label: 'Unit Value', field: 'actual_unit_cost', align: 'right' },
+  { name: 'balance_per_card', label: 'Balance Per Card', field: 'balance_per_card', align: 'center' },
+  { name: 'on_hand_per_count', label: 'On Hand Per Count', field: 'on_hand_per_count', align: 'center' },
+  { name: 'shortage_overage_qty', label: 'Shortage/Overage (Qty)', field: 'shortage_overage_qty', align: 'center' },
+  { name: 'shortage_overage_value', label: 'Shortage/Overage (Value)', field: 'shortage_overage_value', align: 'right' },
+  { name: 'remarks', label: 'Remarks', field: 'remarks', align: 'left' },
+];
+
+// const isReportPrepared = computed(() => {
+//   // Check if either RSMI or RSEPI has been prepared for the selected RIS
+//   return !!(selectedRow.value && (selectedRow.value.rsmi_number || selectedRow.value.rsepi_number));
+// });
+
+const canPrepareRsmi = computed(() => {
+  // All items must have actual_unit_cost > 0
+  return detailsItems.value.length > 0 && detailsItems.value.every(i => i.actual_unit_cost && i.actual_unit_cost > 0);
+});
+
+async function prepareRsmi() {
+  // Save actual_unit_cost for all items, then proceed to RSMI and RPCI issuance
+  try {
+    const itemsToUpdate = detailsItems.value.filter(i => i.actual_unit_cost && i.actual_unit_cost > 0);
+    for (const item of itemsToUpdate) {
+      await api.post(`/requests/items/update-actual-cost`, { item_id: item.id, actual_unit_cost: item.actual_unit_cost });
+    }
+    $q.notify({ type: 'positive', message: 'Actual Unit Cost updated for all items.' });
+
+    // Issue RSMI
+    const row = selectedRow.value;
+    const itemsRes = await api.get(`/requests/ris/items/${row.id}`);
+    const items = itemsRes.data.map(item => ({
+      item_id: item.id,
+      quantity_to_issue: item.quantity_requested
+    }));
+    const payload = {
+      ris_id: row.id,
+      rsmi_number: `RSMI-${row.id}-${new Date().getFullYear()}`,
+      issued_by_user_id: row.requested_by_user_id || 1,
+      received_by_user_id: row.receiving_id || 2,
+      items
+    };
+    await api.post('/inventory/rsmi/issue', payload);
+    responseMessage.value = `RSMI issued for RIS ${row.ris_number}!`;
+
+    // Issue RPCI
+    const rpciReport = {
+      ris_id: row.id,
+      report_date: new Date().toISOString().slice(0, 10),
+      fund_cluster: row.fund_cluster || '',
+      stock_card_no: `SC-${row.id}-${new Date().getFullYear()}`,
+      accountable_person: row.office_name || '',
+      total_value: detailsItems.value.reduce((acc, item) => acc + (item.actual_unit_cost || 0), 0),
+      certified_by: '', // Fill as needed
+      approved_by: '', // Fill as needed
+      verified_by: ''  // Fill as needed
+    };
+    const rpciItems = detailsItems.value.map((item, idx) => ({
+      item_number: idx + 1,
+      description: item.description,
+      stock_number: item.stock_number || '',
+      unit: item.unit,
+      unit_value: item.actual_unit_cost,
+      balance_per_card: item.balance_per_card || 0,
+      on_hand_per_count: item.on_hand_per_count || 0,
+      shortage_overage_qty: item.shortage_overage_qty || 0,
+      shortage_overage_value: item.shortage_overage_value || 0,
+      remarks: item.remarks || 'issued'
+    }));
+    await api.post('rpcis/create', {
+      report: rpciReport,
+      items: rpciItems
+    });
+    $q.notify({ type: 'positive', message: 'RPCI report prepared and saved.' });
+
+    // Assume backend generates and returns a PDF URL after issuance
+    const pdfRes = await api.get(`/inventory/rsmi/pdf/view/${payload.rsmi_number}`);
+    if (pdfRes.data && pdfRes.data.pdf_url) {
+      rsmiPdfUrl.value = pdfRes.data.pdf_url;
+      showRsmiPdf.value = true;
+    } else {
+      rsmiPdfUrl.value = '';
+      showRsmiPdf.value = true;
+    }
+  } catch (error) {
+    console.error('Error updating actual unit cost or issuing RSMI/RPCI:', error);
+    $q.notify({ type: 'negative', message: 'Failed to update Actual Unit Cost or issue RSMI/RPCI.' });
+  }
+}
+
+function calculateTotalCost(items) {
+  return items.reduce((acc, item) => acc + (item.quantity_requested * item.estimated_unit_cost), 0);
+}
+
+async function fetchPendingPRs() {
+  loading.value = true;
+  try {
+    const res = await api.get('/requests/ris/list?status=Proceed_to_Purchase,VPAA_Signed_to_Procurement');
+    pendingPRs.value = res.data.map(pr => {
+      if (!pr.initial_total_cost || isNaN(pr.initial_total_cost)) {
+        pr.initial_total_cost = calculateTotalCost(pr.items || []);
+      }
+      return pr;
+    });
+  } catch (error) {
+    $q.notify({ type: 'negative', message: 'Failed to load pending PRs.'+ error });
+    pendingPRs.value = [];
+  } finally {
+    loading.value = false;
+  }
+}
+
+// async function issueRsmi(row) {
+//     // detailsRsmiPdfUrl.value = pdfRes.data.pdf_url;
+//   // Use actual RIS data for RSMI issuance
+//   try {
+//     const itemsRes = await api.get(`/requests/ris/items/${row.id}`);
+//     const items = itemsRes.data.filter(i => !i.is_ppe).map(item => ({
+//       item_id: item.id,
+//       quantity_to_issue: item.quantity_requested
+//     }));
+//     const payload = {
+//       ris_id: row.id,
+//       rsmi_number: `RSMI-${row.id}-${new Date().getFullYear()}`,
+//       issued_by_user_id: row.requested_by_user_id || 1,
+//       received_by_user_id: row.receiving_id || 2,
+//       items
+//     };
+//     await api.post(inventoryRoutes.rsmiIssue, payload);
+//     responseMessage.value = `RSMI issued for RIS ${row.ris_number}!`;
+
+//     // Assume backend generates and returns a PDF URL after issuance
+//     // Example: GET /inventory/rsmi/pdf/{rsmi_number}
+//     const pdfRes = await api.get(`/inventory/rsmi/pdf/${payload.rsmi_number}`);
+//     if (pdfRes.data && pdfRes.data.pdf_url) {
+//       rsmiPdfUrl.value = pdfRes.data.pdf_url;
+//       showRsmiPdf.value = true;
+//     } else {
+//       rsmiPdfUrl.value = '';
+//       showRsmiPdf.value = true;
+//     }
+//   } catch (error) {
+//     responseMessage.value = 'Failed to issue RSMI.' + error;
+//   }
+// }
+
+// async function issueProperty(row) {
+//   console.log('Issuing property for RIS:', row);
+//         // detailsRsepiPdfUrl.value = pdfRes.data.pdf_url;
+//   }
+  function previewRsmi(row) {
+    // Fetch RSMI record by RIS ID and show PDF
+    api.get(`/inventory/rsmi/by-ris/${row.id}`).then(res => {
+      if (res.data && res.data.rsmi_number) {
+        let baseUrl = "http://localhost:8080/ascotinventory/api/v1";
+        rsmiPdfUrl.value = `${baseUrl}/inventory/rsmi/pdf/view/${res.data.rsmi_number}`;
+        showRsmiPdf.value = true;
+      } else {
+        $q.notify({ type: 'negative', message: 'No RSMI found for this RIS.' });
+      }
+    }).catch(() => {
+      $q.notify({ type: 'negative', message: 'Failed to fetch RSMI.' });
+    });
+  }
+
+  function previewRpci(row) {
+    // Fetch RPCI record by RIS ID and show PDF
+    api.get(`/rpcis/list`).then(res => {
+      const rpci = res.data.find(r => r.ris_id === row.id);
+      if (rpci && rpci.id) {
+        let baseUrl = "http://localhost:8080/ascotinventory/api/v1";
+        rpciPdfUrl.value = `${baseUrl}/rpcis/pdf/view/${rpci.id}`;
+        showRpciPdf.value = true;
+      } else {
+        $q.notify({ type: 'negative', message: 'No RPCI found for this RIS.' });
+      }
+    }).catch(() => {
+      $q.notify({ type: 'negative', message: 'Failed to fetch RPCI.' });
+    });
+  }
+  async function openDetailsDialog(row) {
+    detailsRsmiPdfUrl.value = '';
+    detailsRsepiPdfUrl.value = '';
+    try {
+      selectedRow.value = row || null;
+      console.log('Opening details for RIS:', row);
+      const itemsRes = await api.get(`/requests/ris/items/${row.id}`);
+      detailsItems.value = itemsRes.data;
+
+      // Fetch RSMI record by RIS ID and set rsmi_number if found
+      let rsmiNumber = '';
+      try {
+        const rsmiRes = await api.get(`/inventory/rsmi/by-ris/${row.id}`);
+        if (rsmiRes.data && rsmiRes.data.rsmi_number) {
+          rsmiNumber = rsmiRes.data.rsmi_number;
+          selectedRow.value.rsmi_number = rsmiNumber;
+        }
+      } catch (err) {
+        console.warn('No RSMI record found for RIS ID:', row.id, err);
+        // No RSMI found, leave rsmi_number undefined
+      }
+      if (rsmiNumber) {
+        detailsRsmiPdfUrl.value = `/inventory/rsmi/pdf/view/${rsmiNumber}`;
+      } else {
+        detailsRsmiPdfUrl.value = '';
+      }
+
+      console.log('Details Items:', detailsRsmiPdfUrl.value, rsmiNumber);
+
+      // Fetch issued RSEPI PDF
+      // const rsepiRes = await api.get(`/inventory/property/pdf/${row.id}`);
+      // if (rsepiRes.data && rsepiRes.data.pdf_url) {
+      //   detailsRsepiPdfUrl.value = rsepiRes.data.pdf_url;
+      // }
+      showDetailsDialog.value = true;
+    } catch (e) {
+      console.error('Error fetching RIS details:', e);
+      detailsItems.value = [];
+      showDetailsDialog.value = false;
+    }
+  }
+
+//   async function previewRsmiPdf() {
+//       // Show the PDF in the dialog iframe
+//       let baseUrl = "http://localhost:8080/ascotinventory/api/v1";
+//       console.log("Generating RSMI PDF URL for:", baseUrl + detailsRsmiPdfUrl.value);
+//       rsmiPdfUrl.value = baseUrl + detailsRsmiPdfUrl.value;
+//       showRsmiPdf.value = true;
+//   }
+
+//   function previewRsepiPdf(url) {
+//     rsepiPdfUrl.value = url;
+//     showRsepiPdf.value = true;
+//   }
+
+async function moveToInspection(row) {
+  try {
+    await api.post(`/requests/ris/move-to-inspection`, { ris_id: row.id });
+    responseMessage.value = `RIS ${row.ris_number} moved to inspection!`;
+    fetchPendingPRs();
+  } catch (error) {
+    responseMessage.value = 'Failed to move to inspection.' + error;
+  }
+}
+async function isReportPreparedForRow(row) {
+  // RSMI: check rsmi_number, or fetch via API if missing
+  let hasRsmi = !!row.rsmi_number;
+  if (!hasRsmi) {
+    try {
+      const res = await api.get(`/inventory/rsmi/by-ris/${row.id}`);
+      hasRsmi = !!(res.data && res.data.rsmi_number);
+    } catch (e) {
+      console.error('Failed to check RSMI for RIS ID:', row.id, e);
+      hasRsmi = false;
+    }
+  }
+  // RPCI: check if exists in rpcis list
+  const rpci = rpcisList.value ? rpcisList.value.find(r => r.ris_id === row.id) : null;
+  const hasRpci = !!(rpci && rpci.id);
+  return hasRsmi && hasRpci;
+}
+const rpcisList = ref([]);
+onMounted(async () => {
+  fetchPendingPRs();
+  // Fetch all RPCI reports for quick lookup
+  try {
+    const res = await api.get('/rpcis/list');
+    rpcisList.value = res.data;
+  } catch (e) {
+    console.error('Failed to fetch RPCI list:', e);
+    rpcisList.value = [];
+  }
+});
+</script>
+
+<style scoped>
+.text-positive {
+  color: #21ba45;
+}
+</style>

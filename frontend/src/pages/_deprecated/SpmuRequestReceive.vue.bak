@@ -1,0 +1,142 @@
+<template>
+  <q-page padding>
+    <div class="text-h5 q-mb-md">SPMU Request Receive</div>
+    <q-card flat bordered class="q-pa-sm">
+      <q-table
+        :rows="requests"
+        :columns="columns"
+        row-key="id"
+        :loading="loading"
+        title="Requests for Issuance & Budget Allocation"
+      >
+        <template v-slot:body-cell-office_id="props">
+          <td>{{ props.row.office_name || props.row.office_id }}</td>
+        </template>
+        <template v-slot:body-cell-action="props">
+          <td>
+            <q-btn v-if="props.row.status === 'Issuance_of_Items'" label="Issue RMSI & Send to Budget" color="primary" size="sm" @click="sendToBudget(props.row.id)" />
+            <q-btn v-if="props.row.status === 'Budget_allocated'" label="RIS" color="secondary" size="sm" class="q-ml-sm" @click="generateRisPdf(props.row.id)" />
+            <q-btn v-if="props.row.status === 'Budget_allocated'" label="PR" color="secondary" size="sm" class="q-ml-sm" @click="generatePrPdf(props.row.id)" />
+            <q-btn v-if="props.row.status === 'Budget_allocated'" label="IAR" color="secondary" size="sm" class="q-ml-sm" @click="generateIarPdf(props.row.id)" />
+            <q-btn v-if="props.row.status === 'Budget_allocated'" label="ICS/PAR" color="secondary" size="sm" class="q-ml-sm" @click="generateIcpParPdf(props.row.id)" />
+            <q-btn v-if="props.row.status === 'Budget_allocated'" label="RSMI" color="secondary" size="sm" class="q-ml-sm" @click="generateRsmPdf(props.row.id)" />
+            <q-btn v-if="props.row.status === 'Budget_allocated'" label="RSEPI" color="secondary" size="sm" class="q-ml-sm" @click="generateRsepiPdf(props.row.id)" />
+            <q-btn v-if="props.row.status === 'Budget_allocated'" label="View Uploaded Docs" color="accent" size="sm" class="q-ml-sm" @click="viewUploadedDocs(props.row.id)" />
+          </td>
+        </template>
+      </q-table>
+      <q-dialog v-model="showPdf">
+        <q-card style="min-width:80vw; max-width:80vw;">
+          <q-card-section>
+            <iframe :src="pdfUrl" width="100%" height="900px" style="border:1px solid #333;"></iframe>
+          </q-card-section>
+          <q-card-actions align="right">
+            <q-btn label="Close" color="primary" v-close-popup />
+          </q-card-actions>
+        </q-card>
+      </q-dialog>
+    </q-card>
+  </q-page>
+</template>
+
+<script setup>
+import { ref, onMounted } from 'vue';
+import { api } from 'boot/axios';
+import { useQuasar } from 'quasar';
+const $q = useQuasar();
+const loading = ref(true);
+const requests = ref([]);
+const showPdf = ref(false);
+const pdfUrl = ref('');
+
+const statusDescriptions = {
+  Submitted: 'Request submitted and awaiting validation.',
+  Validated: 'Request validated and ready for PR creation.',
+  PR_Created: 'Purchase Request created.',
+  VPAA_Signed_to_Procurement: 'VPAA signed and sent to Procurement.',
+  Reverted_to_Enduser: 'Request reverted to end user for correction.',
+  Proceed_to_Purchase: 'Proceeding to purchase.',
+  For_Inspection: 'Items ready for inspection.',
+  Items_Preparation: 'Items are being prepared.',
+  Issuance_of_Items: 'Items are being issued.',
+  Budget_allocated: 'Budget has been allocated.'
+};
+function getStatusDescription(row) {
+  return statusDescriptions[row.status] || row.status;
+}
+
+const columns = [
+  { name: 'ris_number', label: 'RIS No.', field: 'ris_number', align: 'left', required: true },
+  { name: 'office_id', label: 'Office', field: 'office_id', align: 'left' },
+  { name: 'fund_cluster', label: 'Fund Cluster', field: 'fund_cluster', align: 'left' },
+  { name: 'purpose', label: 'Purpose', field: 'purpose', align: 'left' },
+  { name: 'status', label: 'Status', field: getStatusDescription, align: 'left' },
+  { name: 'action', label: 'Action', field: () => '', align: 'center' },
+];
+
+onMounted(fetchRequests);
+
+async function fetchRequests() {
+  loading.value = true;
+  try {
+    const res = await api.get('/inventory/property/requests');
+    requests.value = res.data.filter(r => r.status === 'Issuance_of_Items' || r.status === 'Budget_allocated');
+  } catch (error) {
+    console.error(error);
+    $q.notify({ type: 'negative', message: 'Failed to load requests.' });
+    requests.value = [];
+  } finally {
+    loading.value = false;
+  }
+}
+
+async function sendToBudget(requestId) {
+  try {
+    await api.post(`/inventory/requests/send-to-budget/${requestId}`);
+    $q.notify({ type: 'positive', message: 'Request sent to Budget Office.' });
+    fetchRequests();
+  } catch (error) {
+    console.error(error);
+    $q.notify({ type: 'negative', message: 'Failed to send request to Budget Office.' });
+  }
+}
+
+function generateRisPdf(requestId) {
+  const baseUrl = "http://localhost:8080/ascotinventory/api/v1";
+  pdfUrl.value = `${baseUrl}/requests/ris/pdf/${requestId}`;
+  showPdf.value = true;
+}
+function generatePrPdf(requestId) {
+  const baseUrl = "http://localhost:8080/ascotinventory/api/v1";
+  pdfUrl.value = `${baseUrl}/requests/pr/details/${requestId}`;
+  showPdf.value = true;
+}
+function generateIarPdf(requestId) {
+  const baseUrl = "http://localhost:8080/ascotinventory/api/v1";
+  pdfUrl.value = `${baseUrl}/receiving/iar/previewIarPdf/${requestId}`;
+  showPdf.value = true;
+}
+function generateIcpParPdf(requestId) {
+  const baseUrl = "http://localhost:8080/ascotinventory/api/v1";
+  pdfUrl.value = `${baseUrl}/inventory/property/tags/pdf/${requestId}`;
+  showPdf.value = true;
+}
+function generateRsmPdf(requestId) {
+  const baseUrl = "http://localhost:8080/ascotinventory/api/v1";
+  pdfUrl.value = `${baseUrl}/inventory/rsmi/pdf/view/${requestId}`;
+  showPdf.value = true;
+}
+function generateRsepiPdf(requestId) {
+  const baseUrl = "http://localhost:8080/ascotinventory/api/v1";
+  pdfUrl.value = `${baseUrl}/inventory/rsmi/pdf/view/${requestId}`;
+  showPdf.value = true;
+}
+async function viewUploadedDocs(requestId) {
+  // Example: open a dialog or fetch and display uploaded docs
+  // You can implement a dialog to show the files
+  $q.notify({ type: 'info', message: 'Show uploaded docs for request ' + requestId });
+}
+</script>
+
+<style scoped>
+</style>

@@ -1,0 +1,273 @@
+<template>
+  <q-card flat bordered class="q-ma-md">
+    <q-card-section class="bg-blue-grey-1">
+      <div class="text-h6 text-blue-grey-8">Procurement Draft: Generate PR from Submitted RIS</div>
+    </q-card-section>
+
+    <q-list bordered separator>
+      <q-item v-for="ris in submittedRIS" :key="ris.id">
+        <q-item-section avatar><q-icon name="list_alt" color="primary" /></q-item-section>
+
+        <q-item-section>
+          <q-item-label>RIS ID: {{ ris.id }} | Office: {{ ris.office_name }}</q-item-label>
+          <q-item-label caption>
+            Purpose: {{ ris.purpose }} | Est. Total: {{ formatCurrency(ris.initial_total_cost) }}
+          </q-item-label>
+        </q-item-section>
+
+        <q-item-section side>
+          <q-btn
+            label="Open PR"
+            color="primary"
+            icon="create_new_folder"
+            @click="openDraftDialog(ris)"
+          />
+        </q-item-section>
+      </q-item>
+      <q-item v-if="submittedRIS.length === 0 && !loading">
+        <q-item-section class="text-center text-grey-5 q-py-lg">
+          No RIS documents are ready for PR drafting.
+        </q-item-section>
+      </q-item>
+      <q-item v-if="loading">
+         <q-item-section class="text-center text-grey-5 q-py-lg">
+           <q-spinner color="primary" size="3em" />
+           <div class="q-mt-sm">Loading submitted requisitions...</div>
+         </q-item-section>
+      </q-item>
+    </q-list>
+
+    <!-- PR Drafting Dialog -->
+    <q-dialog v-model="draftDialog" persistent>
+      <q-card style="width: 90vw; max-width: 90vw;">
+        <q-card-section class="bg-primary text-white">
+          <div class="text-h6">Create Purchase Request (PR)</div>
+        </q-card-section>
+
+        <q-form @submit="submitPrDraft">
+          <q-card-section class="q-gutter-md">
+            <q-input
+              v-model="prDraftForm.pr_number"
+              label="Official PR Number"
+              hint="e.g., PR-2025-00123"
+              filled
+              required
+            />
+            <q-input v-model="prDraftForm.supplier_name" label="Supplier Name" filled required />
+            <q-input v-model="prDraftForm.delivery_terms" label="Delivery Terms" filled />
+            <q-input v-model="prDraftForm.payment_terms" label="Payment Terms" filled />
+            <q-select v-model="prDraftForm.mode_of_procurement" :options="['Public Bidding','Shopping','Direct Contracting','Negotiated Procurement']" label="Mode of Procurement" filled />
+            <q-input v-model="prDraftForm.remarks" label="Remarks" type="textarea" filled />
+            <div class="text-subtitle2">Request Details:</div>
+            <q-list dense bordered separator>
+                <q-item>
+                    <q-item-section><q-item-label>Office: {{ selectedRIS.office_name }}</q-item-label></q-item-section>
+                    <q-item-section><q-item-label>Fund Cluster: {{ selectedRIS.fund_cluster }}</q-item-label></q-item-section>
+                    <q-item-section><q-item-label>Purpose: {{ selectedRIS.purpose }}</q-item-label></q-item-section>
+                </q-item>
+            </q-list>
+            <div class="text-subtitle2 q-mt-md">Items to be Procured (Editable):</div>
+            <q-markup-table flat bordered wrap-cells class="q-mb-md">
+              <thead>
+                <tr class="bg-blue-grey-2">
+                  <th>Description</th>
+                  <th>Qty</th>
+                  <th>Estimated Cost</th>
+                  <th>Canvassed Cost</th>
+                  <th>Actual Cost</th>
+                  <th>Unit</th>
+                  <th>Classification</th>
+                  <th>Remarks</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="item in prDraftForm.items" :key="item.id">
+                  <td>{{ item.description }}</td>
+                  <td class="text-center">
+                    <q-input v-model.number="item.quantity_requested" type="number" dense outlined input-class="text-center" style="max-width: 100%;" />
+                  </td>
+                  <td class="text-center">
+                    <q-input v-model.number="item.estimated_unit_cost" type="number" dense outlined input-class="text-center" style="max-width: 100%;" />
+                  </td>
+                  <td class="text-center">
+                    <q-input v-model.number="item.canvassed_unit_cost" type="number" dense outlined input-class="text-center" style="max-width: 100%;" />
+                  </td>
+                  <td class="text-center">
+                    <q-input v-model.number="item.actual_unit_cost" type="number" dense outlined input-class="text-center" style="max-width: 100%;" />
+                  </td>
+                  <td class="text-center">{{ item.unit }}</td>
+                  <td class="text-center">
+                    <q-select v-model="item.form_type" :options="['PAR', 'ICS', 'RSMI', 'RSEPI']" label="Classification" dense outlined style="max-width: 120px;" />
+                  </td>
+                  <td class="text-center">
+                    <q-input v-model="item.remarks" type="text" dense outlined input-class="text-center" style="max-width: 100%;" />
+                  </td>
+                </tr>
+              </tbody>
+            </q-markup-table>
+
+            <q-banner dense rounded class="bg-blue-1 text-blue-10">
+              Note: Ensure all item details are accurate before submitting the PR for approval of VPAA.
+            </q-banner>
+          </q-card-section>
+
+          <q-card-actions align="right">
+            <q-btn flat label="Cancel" color="grey" v-close-popup />
+            <q-btn
+              label="Create PR"
+              type="submit"
+              color="positive"
+              :loading="loading"
+            />
+          </q-card-actions>
+        </q-form>
+      </q-card>
+    </q-dialog>
+  </q-card>
+</template>
+
+<script setup>
+import { ref, onMounted, watch } from 'vue';
+import { api } from 'boot/axios';
+import { useUserStore } from 'stores/user-store';
+import { useQuasar } from 'quasar';
+
+const $q = useQuasar();
+const userStore = useUserStore();
+const loading = ref(false);
+
+const submittedRIS = ref([]);
+const draftDialog = ref(false);
+const selectedRIS = ref(null);
+
+const prDraftForm = ref({
+  request_id: null,
+  pr_number: '',
+  user_id: userStore.details?.id,
+  initial_total_cost: 0,
+  items: []
+});
+// Watch for changes in item costs and auto-update classification
+watch(
+  () => prDraftForm.value.items.map(item => [item.estimated_unit_cost, item.canvassed_unit_cost, item.actual_unit_cost]),
+  () => {
+    prDraftForm.value.items.forEach((item) => {
+      const cost = Math.max(
+        Number(item.estimated_unit_cost) || 0,
+        Number(item.actual_unit_cost) || 0,
+        Number(item.canvassed_unit_cost) || 0
+      );
+      let newType = '';
+      if (cost >= 50000) {
+        newType = 'PAR';
+      } else if (cost < 50000 && cost >= 5000) {
+        newType = 'ICS';
+      } else {
+        newType = 'RSMI';
+      }
+      if (item.form_type !== newType) {
+        item.form_type = newType;
+      }
+    });
+  },
+  { deep: true }
+);
+
+// const statusDescriptions = {
+//   Submitted: 'Request submitted and awaiting validation.',
+//   Validated: 'Request validated and ready for PR creation.',
+//   PR_Created: 'Purchase Request created.',
+//   VPAA_Signed_to_Procurement: 'VPAA signed and sent to Procurement.',
+//   Reverted_to_Enduser: 'Request reverted to end user for correction.',
+//   Proceed_to_Purchase: 'Proceeding to purchase.',
+//   For_Inspection: 'Items ready for inspection.',
+//   Items_Preparation: 'Items are being prepared.',
+//   Issuance_of_Items: 'Items are being issued.',
+//   Budget_allocated: 'Budget has been allocated.'
+// };
+
+// function getStatusDescription(row) {
+//   return statusDescriptions[row.status] || row.status;
+// }
+
+const formatCurrency = (val) => {
+  return '₱ ' + Number(val).toLocaleString('en-PH', { minimumFractionDigits: 2 });
+};
+
+onMounted(fetchSubmittedRIS);
+
+async function fetchSubmittedRIS() {
+    loading.value = true;
+    try {
+        const res = await api.get(`/requests/ris/list?status=Validated`);
+        submittedRIS.value = res.data;
+
+    } catch (error) {
+        $q.notify({ type: 'negative', message: 'Failed to load submitted RIS from the database.' + error });
+        submittedRIS.value = [];
+    } finally {
+        loading.value = false;
+    }
+}
+
+function openDraftDialog(ris) {
+    selectedRIS.value = ris;
+    prDraftForm.value.request_id = ris.id;
+    prDraftForm.value.initial_total_cost = ris.initial_total_cost;
+    // Auto-classify and generate slip numbers
+    prDraftForm.value.items = (ris.items || []).map((item, idx) => {
+      // Get the highest available cost
+      const cost = Math.max(
+        Number(item.estimated_unit_cost) || 0,
+        Number(item.actual_unit_cost) || 0,
+        Number(item.canvassed_unit_cost) || 0
+      );
+      let form_type = '';
+      if (cost >= 50000) {
+        form_type = 'PAR';
+      } else if (cost < 50000 && cost >= 5000) {
+        form_type = 'ICS';
+      } else {
+        form_type = 'RSMI';
+      }
+      // Auto-generate slip number
+      let slip_number = item.slip_number || '';
+      if (!slip_number) {
+        if (form_type === 'PAR') {
+          slip_number = `PAR-${ris.id}-${idx+1}`;
+        } else if (form_type === 'ICS') {
+          slip_number = `ICS-${ris.id}-${idx+1}`;
+        } else if (form_type === 'RSMI') {
+          slip_number = `RSMI-${ris.id}-${idx+1}`;
+        }
+      }
+      return {
+        ...item,
+        form_type,
+        slip_number
+      };
+    });
+    prDraftForm.value.pr_number = `PR-${ris.id}-${new Date().getFullYear()}`; // Suggested PR number
+    draftDialog.value = true;
+}
+
+async function submitPrDraft() {
+    loading.value = true;
+    try {
+      const payload = { ...prDraftForm.value, status: 'PR_Created' };
+
+      // API Route: /ascotinventory/api/v1/requests/pr/create
+      await api.post('/requests/pr/create', payload);
+
+      $q.notify({ type: 'positive', message: `PR created: ${payload.pr_number}. Now awaiting VPAA approval.` });
+      draftDialog.value = false;
+      await fetchSubmittedRIS(); // Refresh list to remove drafted item
+
+    } catch (error) {
+      console.error('PR Creation Error:', error.response?.data || error);
+      $q.notify({ type: 'negative', message: 'Failed to create PR. Check console/database constraints.' });
+    } finally {
+      loading.value = false;
+    }
+}
+</script>

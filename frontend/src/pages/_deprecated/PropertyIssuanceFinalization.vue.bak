@@ -1,0 +1,219 @@
+<template>
+  <q-page padding>
+    <div class="text-subtitle1 text-grey-7 q-mb-lg">Issue items, finalize ICS/PAR slips, and complete RIS transactions.</div>
+
+    <q-card bordered flat>
+      <q-card-section class="bg-light-blue-1 text-weight-bold">
+        <div class="text-h6">Items Ready for Issuance</div>
+      </q-card-section>
+
+      <q-list bordered separator>
+        <q-item v-for="ris in readyToIssueRIS" :key="ris.id">
+          <q-item-section avatar>
+            <q-icon name="archive" color="indigo-7" />
+          </q-item-section>
+
+          <q-item-section>
+            <q-item-label>RIS #{{ ris.ris_number }} ({{ ris.requestor_name }})</q-item-label>
+            <q-item-label caption>
+              {{ ris.property_count }} Property (ICS/PAR) and {{ ris.supply_count }} Supplies (RSMI)
+            </q-item-label>
+          </q-item-section>
+
+          <q-item-section side>
+            <q-btn label="Issue Property Slips" color="indigo" @click="openIssuanceDialog(ris)" />
+          </q-item-section>
+        </q-item>
+        <q-item v-if="readyToIssueRIS.length === 0">
+          <q-item-section class="text-center text-grey-5 q-py-lg">
+            No requests are ready for issuance yet. (Requires IAR Acceptance)
+          </q-item-section>
+        </q-item>
+      </q-list>
+    </q-card>
+
+    <!-- Issuance Dialog (Combines ICS/PAR and RSMI) -->
+    <q-dialog v-model="issuanceDialog" persistent>
+        <q-card style="width: 1000px; max-width: 90vw;">
+            <q-card-section class="bg-indigo-7 text-white">
+                <div class="text-h6">Issue Property Slips & Supplies (RIS #{{ selectedRIS?.ris_number }})</div>
+            </q-card-section>
+            <q-form @submit="finalizeIssuance">
+                <q-card-section class="q-gutter-lg">
+
+                    <!-- PROPERTY (ICS/PAR) SECTION -->
+                    <q-markup-table flat bordered v-if="propertyItems.length > 0">
+                        <caption class="text-subtitle1 text-weight-bold bg-indigo-1">Property (ICS/PAR) Issuance - Fill Slip Numbers</caption>
+                        <thead>
+                            <tr class="bg-indigo-2">
+                                <th>Item</th>
+                                <th>Classification</th>
+                                <th>Unit Cost</th>
+                                <th>Slip No. (ICS/PAR)</th>
+                                <th>Life (ICS) / Location (PAR)</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-for="item in propertyItems" :key="item.id">
+                                <td>{{ item.description }}</td>
+                                <td class="text-center">
+                                    <q-chip :color="item.form_type === 'PAR' ? 'red' : 'orange'" text-color="white" dense>{{ item.form_type }}</q-chip>
+                                </td>
+                                <td class="text-right">{{ formatCurrency(item.unit_cost) }}</td>
+                                <td><q-input v-model="item.slip_number" dense filled required :label="item.form_type + ' No.'" /></td>
+                                <td>
+                                    <q-input v-if="item.form_type === 'ICS'" v-model.number="item.estimated_life" type="number" dense filled placeholder="Est. Life (Years)" />
+                                    <q-input v-else v-model="item.location" dense filled placeholder="Location (Room/Building)" />
+                                </td>
+                            </tr>
+                        </tbody>
+                    </q-markup-table>
+
+                    <!-- SUPPLIES (RSMI) SECTION -->
+                    <q-markup-table flat bordered v-if="supplyItems.length > 0">
+                        <caption class="text-subtitle1 text-weight-bold bg-light-green-1">Supplies (RSMI) Issuance - Confirm Quantities</caption>
+                        <thead>
+                            <tr class="bg-light-green-2">
+                                <th>Item</th>
+                                <th>Qty Ordered</th>
+                                <th>Qty Issued</th>
+                                <th>Unit Cost</th>
+                                <th>Total Cost</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-for="item in supplyItems" :key="item.id">
+                                <td>{{ item.description }}</td>
+                                <td class="text-center">{{ item.quantity_requested }}</td>
+                                <td><q-input v-model.number="item.quantity_to_issue" type="number" dense filled :max="item.quantity_requested" required /></td>
+                                <td class="text-right">{{ formatCurrency(item.unit_cost) }}</td>
+                                <td class="text-right">{{ formatCurrency(item.quantity_to_issue * item.unit_cost) }}</td>
+                            </tr>
+                            <tr class="bg-grey-2">
+                                <td colspan="4" class="text-right text-weight-bold">RSMI GRAND TOTAL:</td>
+                                <td class="text-right text-weight-bold">{{ formatCurrency(rsmiTotal) }}</td>
+                            </tr>
+                        </tbody>
+                    </q-markup-table>
+                </q-card-section>
+
+                <q-card-actions align="right" class="q-pa-md">
+                    <q-btn label="Cancel" color="grey" flat v-close-popup />
+                    <q-btn label="Issue All & Complete RIS" type="submit" color="positive" :loading="loading" />
+                </q-card-actions>
+            </q-form>
+        </q-card>
+    </q-dialog>
+  </q-page>
+</template>
+
+<script setup>
+import { ref, onMounted, computed } from 'vue';
+import { api } from 'boot/axios';
+import { inventoryRoutes } from 'src/api/inventoryRoutes';
+import { useUserStore } from 'stores/user-store';
+import { useQuasar } from 'quasar';
+
+const $q = useQuasar();
+const userStore = useUserStore();
+const loading = ref(false);
+
+const readyToIssueRIS = ref([]);
+const issuanceDialog = ref(false);
+const selectedRIS = ref(null);
+const propertyItems = ref([]); // ICS/PAR
+const supplyItems = ref([]);   // RSMI
+
+const formatCurrency = (val) => {
+  if (val === undefined || val === null || isNaN(val)) return '₱ 0.00';
+  return '₱ ' + Number(val).toLocaleString('en-PH', { minimumFractionDigits: 2 });
+};
+
+const rsmiTotal = computed(() => {
+    return supplyItems.value.reduce((acc, item) => acc + (item.quantity_to_issue * item.unit_cost), 0);
+});
+
+onMounted(fetchReadyToIssue);
+
+async function fetchReadyToIssue() {
+    try {
+        // Fetch RIS with status Partial_Delivery or Completed (IAR accepted)
+        const res = await api.get('/requests/ris/readyforissuance');
+        readyToIssueRIS.value = res.data;
+    } catch (error) {
+        $q.notify({ type: 'negative', message: 'Failed to load ready-to-issue RIS.' + error });
+        readyToIssueRIS.value = [];
+    }
+}
+
+async function openIssuanceDialog(ris) {
+    selectedRIS.value = ris;
+    try {
+        // Fetch items for the selected RIS from backend
+        const res = await api.get(`/requests/ris/items/${ris.id}`);
+        const items = res.data.map(item => ({
+          ...item,
+          description: item.description ?? 'No Description',
+          unit_cost: item.estimated_unit_cost ?? 0,
+          slip_number: item.slip_number ?? '',
+          form_type: item.form_type ?? '',
+          estimated_life: item.estimated_life ?? '',
+          location: item.location ?? '',
+          quantity_requested: item.quantity_requested ?? 0,
+          quantity_to_issue: item.quantity_to_issue ?? item.quantity_requested ?? 0
+        }));
+        propertyItems.value = items.filter(i => i.is_ppe);
+        supplyItems.value = items.filter(i => !i.is_ppe);
+    } catch (error) {
+        $q.notify({ type: 'negative', message: 'Failed to load items for issuance.' + error });
+        propertyItems.value = [];
+        supplyItems.value = [];
+    }
+    issuanceDialog.value = true;
+}
+
+async function finalizeIssuance() {
+    loading.value = true;
+    try {
+        // --- 1. Issue Property (ICS/PAR) ---
+        if (propertyItems.value.length > 0) {
+            const propertyPayload = {
+                ris_id: selectedRIS.value.id,
+                issued_by_user_id: userStore.details.id,
+                received_by_user_id: 101,
+                items: propertyItems.value.map(item => ({
+                  ...item,
+                  receiving_id: item.receiving_id ?? selectedRIS.value.receiving_id ?? null
+                }))
+            };
+            // API Route: /ascotinventory/api/v1/inventory/property/issue
+            await api.post(inventoryRoutes.propertyIssue, propertyPayload);
+        }
+
+        // --- 2. Issue Supplies (RSMI) ---
+        if (supplyItems.value.length > 0) {
+             const supplyPayload = {
+                ris_id: selectedRIS.value.id,
+                rsmi_number: `RSMI-${selectedRIS.value.id}-${new Date().getFullYear()}`,
+                issued_by_user_id: userStore.details.id,
+                received_by_user_id: 101,
+                items: supplyItems.value
+            };
+            // API Route: /ascotinventory/api/v1/inventory/rsmi/issue
+            await api.post(inventoryRoutes.rsmiIssue, supplyPayload);
+        }
+
+        // --- 3. Complete (Handled by RSMI/Property Controller logic) ---
+
+        $q.notify({ type: 'positive', message: `Issuance complete! RIS ${selectedRIS.value.ris_number} is now finalized.` });
+        issuanceDialog.value = false;
+        await fetchReadyToIssue(); // Refresh list
+
+    } catch (error) {
+        console.error('Finalization Error:', error.response?.data || error);
+        $q.notify({ type: 'negative', message: 'Issuance failed. Check item data/IDs.' });
+    } finally {
+        loading.value = false;
+    }
+}
+</script>

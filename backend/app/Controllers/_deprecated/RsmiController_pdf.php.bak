@@ -1,0 +1,150 @@
+<?php namespace App\Controllers;
+use CodeIgniter\RESTful\ResourceController;
+use App\Models\RsmiModel;
+use App\Models\RequestModel;
+use App\Models\RequestItemModel;
+
+class RsmiController_pdf extends ResourceController {
+    /**
+     * Streams the RSMI PDF directly to the browser using Dompdf
+     * GET /inventory/rsmi/pdf/view/{rsmi_number}
+     */
+    public function viewPdf($rsmi_number)
+    {
+        // Debug log for requested RSMI number
+        error_log('Requested RSMI number: ' . $rsmi_number);
+        // print_r('Reached viewPdf method for RSMI: ' . $rsmi_number);
+        // exit();
+        // Debug log for requested RSMI number and DB connection
+        error_log('Requested RSMI number: ' . $rsmi_number);
+        $db = \Config\Database::connect();
+        error_log('Connected to DB: ' . $db->getDatabase());
+        $rsmiModel = new \App\Models\RsmiModel();
+        $rsmi = $rsmiModel->where('rsmi_number', $rsmi_number)->first();
+            error_log('RSMI query result: ' . print_r($rsmi, true));
+        if (!$rsmi) {
+            error_log('RSMI not found for: ' . $rsmi_number);
+            return $this->response->setStatusCode(404)->setBody('RSMI not found: '. $rsmi_number);
+        }
+
+        // Generate PDF HTML matching the provided format
+        // Fetch items using RequestItem model
+        $requestItemModel = new RequestItemModel();
+        $items = $requestItemModel->where('request_id', $rsmi['ris_id'])->findAll();
+            
+        // Embed header image as base64
+        $imagePath = FCPATH . 'images/rsmi_header.jpg';
+        $imageData = '';
+        if (file_exists($imagePath)) {
+            $imageType = pathinfo($imagePath, PATHINFO_EXTENSION);
+            $imageBase64 = base64_encode(file_get_contents($imagePath));
+            $imageData = 'data:image/' . $imageType . ';base64,' . $imageBase64;
+        }
+        $html = '<style>
+            body { font-family: Arial, sans-serif; font-size: 12px; }
+            table { border-collapse: collapse; width: 100%; }
+            th, td { border: 1px solid #333; padding: 4px; text-align: center; }
+            .header-table td { border: none; }
+            .sign-table td { border: none; text-align: center; padding-top: 30px; }
+            .total-row td { font-weight: bold; }
+            .header-img { width: 100%; max-width: 700px; margin-bottom: 10px; }
+        </style>';
+        $html .= '<img src="' . $imageData . '" class="header-img" />';
+        $html .= '<table class="header-table"><tr><td>RSMI No.</td><td>'.($rsmi['rsmi_number'] ?? '').'</td><td>Date:</td><td>'.($rsmi['date'] ?? date('m/d/Y')).'</td></tr></table>';
+        $html .= '<table>';
+        $html .= '<thead>';
+        $html .= '<tr><th colspan="5">To be filled up in the Supply Unit</th><th colspan="2">To be filled up in the Accounting Unit</th></tr>';
+        
+        $html .= '<tr><th>RIS No.</th><th>Stock No.</th><th>Description</th><th>Unit</th><th>Qty</th><th>Unit Cost</th><th>Total Cost</th></tr></thead>';
+        
+
+        // Start of the Items
+        $html .= '<tbody>';
+        $total = 0;
+        foreach ($items as $idx => $item) {
+            $qty = $item['quantity_requested'] ?? 0;
+            $unit_cost = $item['actual_unit_cost'] ?? 0;
+            $row_total = $qty * $unit_cost;
+            $total += $row_total;
+            $html .= '<tr>';
+            $html .= '<td>'.($item['ris_number'] ?? ($idx+1)).'</td>';
+            $html .= '<td>'.($item['stock_number'] ?? ($idx+1)).'</td>';
+            $html .= '<td>'.($item['description'] ?? '').'</td>';
+            $html .= '<td>'.($item['unit'] ?? '').'</td>';
+            $html .= '<td>'.$qty.'</td>';
+            $html .= '<td>'.number_format($unit_cost,2).'</td>';
+            $html .= '<td>'.number_format($row_total,2).'</td>';
+            $html .= '</tr>';
+        }
+        $html .= '<tr class="total-row"><td colspan="6">TOTAL</td><td>'.number_format($total,2).'</td></tr>';
+        $html .= '</tbody></table>';
+        $html .= '<br><table class="sign-table"><tr><td>Received by:<br><br><u>RB J. GALLEGO, PhD</u><br>VPAA</td><td>I Hereby certify the correctness of the above information.<br><br><u>SHERYL ROSE F. TECUICO</u><br>AO III/Acting Supply Officer</td></tr></table>';
+
+        // Load Dompdf
+        $dompdf = new \Dompdf\Dompdf();
+        $dompdf->loadHtml($html);
+        $dompdf->setPaper('A4', 'portrait');
+        $dompdf->render();
+
+        // Stream PDF to browser
+        return $this->response
+            ->setHeader('Content-Type', 'application/pdf')
+            ->setHeader('Content-Disposition', 'inline; filename="RSMI_'.$rsmi_number.'.pdf"')
+            ->setBody($dompdf->output());
+    }
+
+    // GET /ascotinventory/api/v1/inventory/rsmi/pdf/{rsmi_number}
+    public function getRsmiPdf($rsmi_number) {
+        print_r('Reached viewPdf method for RSMI: ' . $rsmi_number);
+        exit();
+        $rsmiModel = new RsmiModel();
+        $rsmi = $rsmiModel->where('rsmi_number', $rsmi_number)->first();
+        if (!$rsmi) {
+            return $this->failNotFound('RSMI not found.');
+        }
+        $pdfPath = WRITEPATH . 'reports/rsmi_' . $rsmi_number . '.pdf';
+        if (!is_file($pdfPath)) {
+            // Regenerate PDF using Dompdf
+            $html = '<h2>Report of Supplies and Materials Issued</h2>';
+            $html .= '<p>RSMI No.: ' . $rsmi_number . '</p>';
+            $html .= '<table border="1" cellpadding="4" cellspacing="0"><thead><tr><th>Description</th><th>Qty</th></tr></thead><tbody>';
+            // You may need to fetch items from another model/table
+            $items = []; // Fetch items for this RSMI
+            if (method_exists($rsmiModel, 'getItemsForRsmi')) {
+                $items = $rsmiModel->getItemsForRsmi($rsmi['id']);
+            }
+            foreach ($items as $item) {
+                $html .= '<tr><td>' . ($item['description'] ?? $item['item_id']) . '</td><td>' . $item['quantity_to_issue'] . '</td></tr>';
+            }
+            $html .= '</tbody></table>';
+            $html .= '<p>Issued by: ' . $rsmi['issued_by'] . ' | Received by: ' . $rsmi['received_by'] . '</p>';
+
+            $dompdf = new \Dompdf\Dompdf();
+            $dompdf->loadHtml($html);
+            $dompdf->setPaper('A4', 'portrait');
+            $dompdf->render();
+            file_put_contents($pdfPath, $dompdf->output());
+            $rsmiModel->update($rsmi['id'], ['pdf_path' => $pdfPath]);
+        }
+        $baseUrl = base_url();
+        return $this->respond(['pdf_url' => $baseUrl . '/writable/reports/rsmi_' . $rsmi_number . '.pdf']);
+    }
+
+    // POST /ascotinventory/api/v1/inventory/rsmi/generate-pdf/{rsmi_number}
+    public function generateRsmiPdf($rsmi_number) {
+        $rsmiModel = new RsmiModel();
+        $rsmi = $rsmiModel->where('rsmi_number', $rsmi_number)->first();
+        if (!$rsmi) {
+            return $this->failNotFound('RSMI not found.');
+        }
+        // TODO: Generate PDF using TCPDF/Dompdf and save to writable/reports/rsmi_{rsmi_number}.pdf
+        $pdfPath = WRITEPATH . 'reports/rsmi_' . $rsmi_number . '.pdf';
+        // ... PDF generation logic ...
+        // For demo, just touch the file
+        file_put_contents($pdfPath, 'PDF content for RSMI ' . $rsmi_number);
+        $rsmiModel->update($rsmi['id'], ['pdf_path' => $pdfPath]);
+        $baseUrl = base_url();
+        return $this->respond(['pdf_url' => $baseUrl . 'writable/reports/rsmi_' . $rsmi_number . '.pdf']);
+    }
+    // ...existing code...
+}
